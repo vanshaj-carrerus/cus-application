@@ -1,4 +1,8 @@
-import { attachResumeToUploadStep, fillBasics, runQuestions, shadowOf, standingAnswer, type AnswerBackend, type AssistCandidate, type JobInfo } from "../../lib/automation/formEngine";
+import { attachResumeToUploadStep, fillBasics, runQuestions, setFieldValue, shadowOf, standingAnswer, type AnswerBackend, type AssistCandidate, type JobInfo } from "../../lib/automation/formEngine";
+import { loadAgentState, rescue, saveAgentState } from "./ai-agent";
+import { signInWithAI, signInWithEmailCode } from "./external-apply";
+import { emailApplyIfAsked } from "./email-apply";
+import { applyLinkedInSearch, keepInPlace, type LinkedInSearchSpec } from "./linkedin-search";
 import { ASSIST_VERSION, MAX_JOBS_PER_SEARCH, type ApplyOutcome, type JobCard } from "./linkedin-shared";
 
 /**
@@ -16,9 +20,29 @@ import { ASSIST_VERSION, MAX_JOBS_PER_SEARCH, type ApplyOutcome, type JobCard } 
 export type Send = <T = unknown>(message: Record<string, unknown>) => Promise<T | null>;
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** A short, uneven pause: the time a person takes to look and move the mouse. */
+export const pause = (min = 800, max = 2200) => sleep(min + Math.random() * (max - min));
+
+/**
+ * The wait between two jobs. One line in the step box (not one per second), a heartbeat to the extension every 30 seconds so a long break
+ * is never taken for a stall, and the portal card shows it too.
+ */
+export async function waitHumanPace(send: Send, title: string, ms: number) {
+  if (ms < 1_500) return;
+  const secs = Math.round(ms / 1000);
+  await say(send, `${secs >= 90 ? `taking a short break (${Math.round(secs / 60)} min)` : `next application in about ${secs}s`}: ${title}`, true);
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    await sleep(Math.min(30_000, Math.max(250, end - Date.now())));
+    if (Date.now() < end) await send({ type: "liApplyProgress", state: "RUNNING", message: `Pacing like a person: next application in ${Math.round((end - Date.now()) / 1000)}s` });
+  }
+}
+
 export const clean = (s: string | null | undefined) => (s ?? "").replace(/\s+/g, " ").trim();
 export const visible = (el: Element) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
 export const HUMAN_WAIT_MS = 10 * 60_000;
+/** The candidate of the run this tab belongs to (set when the page gets its task), for a portal's sign-in. */
+export const runContext: { candidate?: AssistCandidate } = {};
 
 /** querySelectorAll that also looks inside every open shadow root. */
 export function deepAll<T extends Element>(selector: string, root: ParentNode = document): T[] {
@@ -43,36 +67,163 @@ export async function waitFor<T>(find: () => T | null | undefined | false, timeo
 /* ── the application window ───────────────────────────────────────────── */
 
 export const labelOf = (b: Element) => `${b.getAttribute("aria-label") ?? ""} ${clean(b.textContent)}`.toLowerCase();
-const TITLE = /^apply to\s+\S/i;
-const ACTION_LABEL =/submit application|review (your )?application|continue to next step|^\s*(next|review|continue)\s*$/;
-const dialogs = () => deepAll<HTMLElement>('[role="dialog"], .artdeco-modal, .jobs-easy-apply-modal').filter(visible);
+const TITLE = /apply to|easy apply/i;
+const ACTION_LABEL = /submit|review|next|continue|proceed/;
+// LinkedIn's Easy Apply window is sometimes a native <dialog> with no role, so that counts too.
+const dialogs = () => deepAll<HTMLElement>('[role="dialog"], dialog, [aria-modal="true"], .artdeco-modal, .jobs-easy-apply-modal').filter(visible);
 
-/** The Easy Apply window: the open dialog titled "Apply to ...", or failing that the one with Next / Review / Submit in it. */
+/** The Easy Apply window: the modal dialog with Easy Apply headers or Next/Review/Submit buttons. */
 function findModal(): HTMLElement | null {
-  // By what is on screen, not by LinkedIn's markup: the heading "Apply to <company>", then the nearest container around it
-  // that holds a Next / Review / Submit button. That is the window on top, whatever it is built from.
-  const headings = deepAll<HTMLElement>("h1, h2, h3, h4, [role=heading], div, span, p").filter((el) => el.children.length <= 1 && visible(el) && TITLE.test(clean(el.textContent)) && clean(el.textContent).length < 140);
-  for (const heading of headings) {
-    let node: HTMLElement | null = heading;
-    for (let i = 0; i < 14 && node; i++) {
-      if (deepAll<HTMLElement>("button", node).some((b) => visible(b) && ACTION_LABEL.test(labelOf(b)))) return node;
-      const root = node.getRootNode();
-      node = node.parentElement ?? (root instanceof ShadowRoot ? (root.host as HTMLElement) : null);
-    }
-  }
+  const easy = deepAll<HTMLElement>('.jobs-easy-apply-modal, [data-test-modal-id="easy-apply-modal"]').find(visible);
+  if (easy) return easy;
   const all = dialogs();
-  return all.find((d) => TITLE.test(clean(d.innerText))) ?? all.find((d) => deepAll("button", d).some((b) => ACTION_LABEL.test(labelOf(b)))) ?? null;
+  return (
+    all.find((d) => /jobs-easy-apply|easy apply|apply to|contact info/i.test(`${d.className} ${d.getAttribute("aria-labelledby") ?? ""} ${d.querySelector("h1, h2, h3, [role=heading]")?.textContent ?? ""}`)) ??
+    all.find((d) => deepAll("button", d).some((b) => visible(b) && ACTION_LABEL.test(labelOf(b)))) ??
+    null
+  );
 }
 
 /** What is on screen when the window can't be found, so the failure says something. */
 function describeScreen(): string {
   const dialogsSeen = deepAll<HTMLElement>('[role="dialog"], dialog, .artdeco-modal').filter(visible).map((d) => clean(d.innerText).slice(0, 50));
-  const apply = deepAll<HTMLElement>("h1, h2, h3, [role=heading], div, span").filter((el) => el.children.length <= 1 && visible(el) && /apply to/i.test(el.textContent ?? "")).slice(0, 3).map((el) => clean(el.textContent).slice(0, 40));
-  return `dialogs: ${dialogsSeen.join(" | ") || "none"}; "Apply to" text: ${apply.join(" | ") || "none"}`;
+  const headings = deepAll<HTMLElement>("h1, h2, h3, [role=heading]").filter(visible).slice(0, 3).map((el) => clean(el.textContent).slice(0, 40));
+  return `dialogs: ${dialogsSeen.join(" | ") || "none"}; headings: ${headings.join(" | ") || "none"}`;
+}
+
+/**
+ * The text of the job's own pane (the heading with the title, Apply and the summary around it). The page also holds the whole results
+ * list, where other jobs say "Applied 2 days ago": those must never make THIS job look applied.
+ */
+function jobPaneEl(): HTMLElement | null {
+  const heading = deepAll<HTMLElement>("h1").find(visible);
+  let box: HTMLElement | null = heading ?? null;
+  for (let up = 0; box && up < 6; up++) {
+    const parent: HTMLElement | null = box.parentElement;
+    if (!parent || (parent.innerText?.length ?? 0) > 2500 || parent.querySelector('a[href*="/jobs/view/"] ~ a[href*="/jobs/view/"]')) break;
+    box = parent;
+  }
+  return box;
+}
+
+function jobPaneText(): string {
+  const heading = deepAll<HTMLElement>("h1").find(visible);
+  let box: HTMLElement | null = heading ?? null;
+  for (let up = 0; box && up < 6; up++) {
+    const parent: HTMLElement | null = box.parentElement;
+    if (!parent || (parent.innerText?.length ?? 0) > 2500 || parent.querySelector('a[href*="/jobs/view/"] ~ a[href*="/jobs/view/"]')) break;
+    box = parent;
+  }
+  return box?.innerText ?? "";
+}
+
+/** The posting's text as the page shows it: from the "About the job" / "Job description" heading on, else the page itself. */
+export function postingText(): string {
+  const body = document.body?.innerText ?? "";
+  const at = body.search(/about the job|job description|full job description|job details|about this role/i);
+  return (at >= 0 ? body.slice(at) : jobPaneText() || body).replace(/\n{3,}/g, "\n\n").slice(0, 7000);
+}
+
+/**
+ * Before an application is started: the AI compares the candidate's resume with the posting's description and requirements. Returns
+ * the reason to leave this job ("Not a match (45/100): ..."), or null to go ahead. Asked once per job; if the check cannot be made
+ * (AI unreachable) the application goes ahead, because a broken check must not stop the run.
+ */
+/** The place the job page states ("Ahmedabad, Gujarat, India · 3 days ago · Over 100 people clicked apply"), else "". */
+function placeOnPage(): string {
+  const m = (jobPaneEl()?.innerText ?? "").match(/^\s*([^\n·]{3,80}?)\s*·\s*(?:reposted\s+)?(?:\d+\s+\w+\s+ago|over \d+|\d+\s+(?:applicants?|people))/im);
+  return clean(m?.[1]);
+}
+
+export async function resumeFitSkip(job: { id: string; title: string; company?: string; location?: string }, send: Send, opts: { minChars?: number; readMs?: [number, number] } = {}): Promise<string | null> {
+  const key = `fit:${job.id}`;
+  // Checked and fine within the last 30 days: not checked again.
+  if (await getMark(send, key)) return null;
+  const label = `${job.title}${job.company ? ` at ${job.company}` : ""}`;
+  // Already applied to this job (successfully, in the last 15 days, on this or another portal)? Then it is left and the next one is taken.
+  const earlier = await send<{ applied?: { on: string; via: string; how: string } | null }>({ type: "liApplyAnswers", job: { title: job.title, company: job.company ?? "" }, request: { action: "applied", jobId: job.id } });
+  if (earlier?.applied) {
+    const when = new Date(earlier.applied.on).toLocaleDateString([], { day: "numeric", month: "short" });
+    await say(send, `${label}: already applied on ${when} (${earlier.applied.via}, ${earlier.applied.how}), skipping`);
+    return `Already applied on ${when} via ${earlier.applied.via} (${earlier.applied.how}), within the last 15 days`;
+  }
+  await pause(...(opts.readMs ?? [3_000, 7_000])); // reading the posting
+  await say(send, `${label}: comparing the resume with the job description`);
+  // The description is drawn after the page's heading: give it a moment to appear.
+  await waitFor(() => /about the job|job description|about this role|job details/i.test(document.body?.innerText ?? ""), 8_000);
+  const description = postingText();
+  // On an employer's own page a short text is a form or a landing page with nothing to judge: the job was already compared on the portal.
+  if (opts.minChars && description.length < opts.minChars) return null;
+  const reply = await send<{ verdict?: { fit: boolean; score: number; reason: string; missing?: string[] }; error?: string }>({
+    type: "liApplyAnswers",
+    job: { title: job.title, company: job.company ?? "", description, location: placeOnPage() || job.location || "" },
+    request: { action: "fit" },
+  });
+  const verdict = reply?.verdict;
+  const remember = () => setMark(send, key, "ok");
+  if (!verdict) {
+    // Applying goes ahead, but nothing is remembered: an unchecked job is checked next time.
+    await say(send, `${label}: the resume check was not available (${(reply?.error ?? "no answer").slice(0, 60)}), applying anyway`, true);
+    return null;
+  }
+  await say(send, `${label}: resume match ${verdict.score}/100. ${verdict.reason}`);
+  if (verdict.fit) {
+    await remember();
+    return null;
+  }
+  return `Not a match (${verdict.score}/100): ${verdict.reason}${verdict.missing?.length ? ` Missing: ${verdict.missing.join(", ")}.` : ""}`;
 }
 
 /** Everything the person could read right now, including inside the shadow-root window. */
 const pageText = () => `${dialogs().map((d) => d.innerText).join("\n")}\n${document.body?.innerText ?? ""}`;
+
+/* ── signed in? ───────────────────────────────────────────────────────── */
+
+const SIGNED_OUT_WORDS = /^(sign[\s-]?in|signin|log[\s-]?in|login|sign[\s-]?up|signup|join( now| us| for free| free)?|register( now| free)?|create( an| your| a free)? (account|profile)|new (user|here)\??|existing user|candidate (login|sign ?in)|job ?seeker (login|sign ?in)|member (login|sign ?in)|employee (login|sign ?in))$/i;
+const SIGNED_IN_WORDS = /^(sign[\s-]?out|log[\s-]?out|logout|signout|my (account|profile|jobs|applications)|account|profile|settings|dashboard)$/i;
+const SIGN_IN_PATH = /^\/(login|log-in|signin|sign-in|signup|sign-up|register|registration|join|uas\/login|authwall|checkpoint\/lg|profile\/login|member\/auth|nlogin|authn|account\/login|auth)(\/|$)/i;
+
+/**
+ * True when the page shows the visitor as signed out: a sign-in / log-in / login / sign-up / sign-up / join / register / create-account
+ * button or link in the page's header or navigation (a signed-in page shows an account menu with "sign out" instead), or a sign-in /
+ * auth-wall page. Every portal's run starts only after this is false. Looks at the text, the aria-label, the title and the address behind
+ * the control.
+ */
+export function signedOutHeader(): boolean {
+  if (SIGN_IN_PATH.test(location.pathname) || /^(secure|login|accounts|auth)\./i.test(location.hostname)) return true;
+  // A page's top bar is not always a <header> or <nav> (Glassdoor's is plain boxes), and a wrapper can be "display: contents" (no box of its
+  // own), so the controls are taken from the bar elements when there are any AND from anything sitting in the top of the page.
+  const bars = deepAll<HTMLElement>("header, nav, [role=banner], [role=navigation], [data-test*='header' i], [id*='header' i], [class*='navbar' i], [class*='topbar' i]");
+  const nearTop = (el: HTMLElement) => {
+    const box = el.getBoundingClientRect();
+    return box.width > 0 && box.top + window.scrollY < 220;
+  };
+  const words = (el: HTMLElement) => [clean(el.textContent), clean(el.getAttribute("aria-label")), clean(el.getAttribute("title")), clean((el as HTMLInputElement).value)].filter(Boolean);
+  const controls = deepAll<HTMLElement>("a, button, [role=button], input[type=button], input[type=submit]").filter((c) => visible(c) && (nearTop(c) || bars.some((bar) => bar.contains(c))));
+  // A signed-in header has an account menu or a sign-out control somewhere in it.
+  if (controls.some((c) => words(c).some((w) => SIGNED_IN_WORDS.test(w) && /sign|log|out/i.test(w)))) return false;
+  return controls.some((c) => {
+    const href = (c as HTMLAnchorElement).href ?? "";
+    const hrefSaysSignIn = /\/(login|log-in|signin|sign-in|signup|sign-up|register|registration|nlogin|authwall)\b|[?&](login|signin)=/i.test(href);
+    const textSaysSignIn = words(c).some((w) => w.length < 40 && SIGNED_OUT_WORDS.test(w));
+    // "Continue with Google" style buttons are the sign-in dialog itself, not a header link.
+    return (textSaysSignIn || (hrefSaysSignIn && clean(c.textContent).length < 25)) && !/google|apple|facebook|linkedin|email/i.test(clean(c.textContent));
+  });
+}
+
+/** LinkedIn: the run's first page must be signed in. Waits (ten minutes) for the person to sign in; false if they did not. */
+export async function ensureLinkedInSignedIn(send: Send): Promise<boolean> {
+  if (!signedOutHeader()) return true;
+  // Google, then the candidate's email (a code read from Gmail); only when neither works is the person asked.
+  if (await signInWithEmailCode(send, "LinkedIn", () => !signedOutHeader())) return true;
+  if (await signInWithAI(send, "LinkedIn", () => !signedOutHeader())) return true;
+  await send({ type: "liApplyProgress", state: "PAUSED", message: "Needs you: LinkedIn is not signed in. Sign in in this window and the run continues." });
+  await say(send, "LinkedIn is not signed in: waiting for the candidate to sign in (the run continues by itself)");
+  const ok = await waitFor(() => !signedOutHeader(), HUMAN_WAIT_MS);
+  await send({ type: "liApplyProgress", state: "RUNNING", message: "Continuing…" });
+  await sleep(1_500);
+  return !!ok;
+}
 
 /* ── verification: pause for the person ───────────────────────────────── */
 
@@ -112,38 +263,120 @@ export function readCompany(): string | undefined {
   return link ? clean(link.textContent) : undefined;
 }
 
+/** The id of the job a result card or link stands for: the link's /jobs/view/ number, its currentJobId, or the card's own data attribute. */
+const jobIdOf = (el: Element): string | undefined => {
+  const href = (el as HTMLAnchorElement).href ?? "";
+  return href.match(/jobs\/view\/(\d+)/)?.[1] ?? href.match(/currentJobId=(\d+)/)?.[1] ?? el.getAttribute("data-occludable-job-id") ?? el.getAttribute("data-job-id") ?? undefined;
+};
+
+/** The nearest ancestor that scrolls (the results list), so scrolling it loads the next cards. */
+function scrollerOf(el: Element | null): HTMLElement | null {
+  for (let node = el?.parentElement ?? null; node; node = node.parentElement) {
+    const overflow = getComputedStyle(node).overflowY;
+    if (/auto|scroll/.test(overflow) && node.scrollHeight > node.clientHeight + 40) return node;
+  }
+  return null;
+}
+
 export async function readSearchResults(): Promise<JobCard[]> {
-  await waitFor(() => document.querySelector('a[href*="/jobs/view/"]'), 15_000);
+  const SOURCES = 'a[href*="/jobs/view/"], a[href*="currentJobId="], [data-occludable-job-id], [data-job-id]';
+  await waitFor(() => document.querySelector(SOURCES), 15_000);
   const found = new Map<string, JobCard>();
-  for (let pass = 0; pass < 4 && found.size < MAX_JOBS_PER_SEARCH; pass++) {
-    for (const a of document.querySelectorAll<HTMLAnchorElement>('a[href*="/jobs/view/"]')) {
-      const id = a.href.match(/jobs\/view\/(\d+)/)?.[1];
+  let quiet = 0;
+  for (let pass = 0; pass < 10 && found.size < MAX_JOBS_PER_SEARCH && quiet < 2; pass++) {
+    const before = found.size;
+    for (const el of document.querySelectorAll<HTMLElement>(SOURCES)) {
+      const id = jobIdOf(el);
       if (!id || found.has(id)) continue;
-      const card = (a.closest("li") ?? a.parentElement) as HTMLElement | null;
+      const card = (el.closest("li") ?? (el.matches("a") ? el.parentElement : el)) as HTMLElement | null;
       const text = card?.innerText ?? "";
       // A card reads: title, company, location, then "Viewed", "Easy Apply", "3 hours ago"...
-      const lines = text.split("\n").map(clean).filter(Boolean);
-      const title = lines[0] || clean(a.textContent);
+      const lines = text.split(/\n/).map(clean).filter(Boolean);
+      const title = lines[0] || clean(el.textContent);
       const details = lines.slice(1).filter((l) => l !== title && !l.startsWith(title) && !/with verification|^viewed|easy apply|^promoted|\bago$|applicants?|^actively|^\d/i.test(l));
-      if (title) found.set(id, { id, title, company: details[0], location: details[1], easy: /easy apply/i.test(text), url: `https://www.linkedin.com/jobs/view/${id}/` });
+      if (title && title.length < 160) found.set(id, { id, title, company: details[0], location: details[1], easy: /easy apply/i.test(text), url: `https://www.linkedin.com/jobs/view/${id}/` });
     }
+    quiet = found.size === before ? quiet + 1 : 0;
     // The results list loads more cards as it is scrolled.
-    const list = document.querySelector<HTMLElement>(".jobs-search-results-list, .scaffold-layout__list");
-    (list ?? document.scrollingElement)?.scrollBy?.(0, 1200);
-    await sleep(900);
+    const first = document.querySelector(SOURCES);
+    (scrollerOf(first) ?? document.querySelector<HTMLElement>(".jobs-search-results-list, .scaffold-layout__list") ?? document.scrollingElement)?.scrollBy?.(0, 1400);
+    await pause(1_400, 2_800);
+  }
+  // The cards on this page are not always readable (the newer layout hides the job numbers): LinkedIn's own public job feed lists
+  // the same search with every job's number, title, company and place, so it fills in what the page did not give.
+  if (found.size < 8) {
+    for (const job of await readFromFeed().catch(() => [] as JobCard[])) if (!found.has(job.id) && found.size < MAX_JOBS_PER_SEARCH) found.set(job.id, job);
   }
   return [...found.values()].slice(0, MAX_JOBS_PER_SEARCH);
 }
 
+/** The jobs of the search shown on this page (same words, place and date window), read from LinkedIn's public job feed, newest first. */
+async function readFromFeed(): Promise<JobCard[]> {
+  const here = new URL(location.href).searchParams;
+  const query = new URLSearchParams();
+  for (const key of ["keywords", "geoId", "location", "f_TPR", "f_WT"]) {
+    const value = here.get(key);
+    if (value) query.set(key, value);
+  }
+  query.set("sortBy", "DD");
+  const out: JobCard[] = [];
+  for (let start = 0; start < MAX_JOBS_PER_SEARCH + 10 && out.length < MAX_JOBS_PER_SEARCH; start += 10) {
+    query.set("start", String(start));
+    const res = await fetch(`/jobs-guest/jobs/api/seeMoreJobPostings/search?${query}`, { credentials: "include" });
+    if (!res.ok) break;
+    const cards = [...new DOMParser().parseFromString(await res.text(), "text/html").querySelectorAll("li")];
+    if (cards.length === 0) break;
+    for (const li of cards) {
+      const urn = li.querySelector("[data-entity-urn]")?.getAttribute("data-entity-urn") ?? "";
+      const id = urn.match(/(\d{6,})$/)?.[1] ?? li.querySelector("a[href*='/jobs/view/']")?.getAttribute("href")?.match(/(\d{8,})/)?.[1];
+      const title = clean(li.querySelector(".base-search-card__title, h3")?.textContent);
+      if (!id || !title || out.some((j) => j.id === id)) continue;
+      out.push({
+        id,
+        title,
+        company: clean(li.querySelector(".base-search-card__subtitle, h4")?.textContent) || undefined,
+        location: clean(li.querySelector(".job-search-card__location")?.textContent) || undefined,
+        url: `https://www.linkedin.com/jobs/view/${id}/`,
+      });
+    }
+  }
+  return out;
+}
+
 /* ── one Easy Apply ───────────────────────────────────────────────────── */
+
+/**
+ * LinkedIn shows a job beside the search results, so the page also holds "Easy Apply" in the filter bar (a chip that filters the
+ * list) and on every job card in the list. Neither starts an application: only the button in the job's own pane does.
+ */
+function notTheJobPane(b: HTMLElement): boolean {
+  // A card in the results list (never the job pane, which is not a list item).
+  if (b.closest("li")?.querySelector('a[href*="/jobs/view/"], a[href*="currentJobId"]') || b.closest("[data-occludable-job-id]")) return true;
+  if (b.hasAttribute("aria-pressed") || b.getAttribute("role") === "radio" || b.getAttribute("aria-haspopup")) return true;
+  // The filter chip sits in a row with "Past week", "Company", "Workplace type", "All filters"...
+  let box: HTMLElement | null = b.parentElement;
+  for (let up = 0; box && up < 3; up++, box = box.parentElement) {
+    if (deepAll<HTMLElement>("button", box).some((o) => o !== b && /^(workplace type|experience level|all filters|date posted|company|reset)\b/i.test(clean(o.textContent)))) return true;
+  }
+  return false;
+}
+
+const isApplyButtonOf = (b: HTMLElement) => b.matches(".jobs-apply-button, [data-view-name='job-apply-button'], #jobs-apply-button-id") || /^easy apply to\b/i.test(b.getAttribute("aria-label") ?? "");
 
 function findApplyButton(): HTMLElement | null {
   const open = dialogs();
-  return deepAll<HTMLElement>("button, a").find((b) => visible(b) && /easy apply/i.test(labelOf(b)) && !open.some((d) => d.contains(b))) ?? null;
+  const found = deepAll<HTMLElement>("button, a").filter((b) => visible(b) && /easy apply/i.test(labelOf(b)) && !open.some((d) => d.contains(b)) && !/filter|alert/i.test(labelOf(b)));
+  // The button inside the job's own pane first; the wider guesses only when the pane could not be told apart.
+  const pane = jobPaneEl();
+  const mine = pane ? found.filter((b) => pane.contains(b)) : [];
+  return mine.find(isApplyButtonOf) ?? mine.find((b) => !notTheJobPane(b)) ?? found.find(isApplyButtonOf) ?? found.find((b) => !notTheJobPane(b)) ?? null;
 }
 
 /** A full click: the page's own handlers listen for the pointer and mouse events a real click produces, not only "click". */
 export function press(el: HTMLElement) {
+  // A mailto: link opens whatever mail program the computer has (often one the candidate does not use): never clicked. An application
+  // that is sent by email is written and sent from the candidate's Gmail instead (see email-apply.ts).
+  if (el.closest?.('a[href^="mailto:" i]')) return;
   el.scrollIntoView({ block: "center" });
   const init = { bubbles: true, cancelable: true, composed: true, view: window };
   for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) {
@@ -154,7 +387,12 @@ export function press(el: HTMLElement) {
 /** The job's "Apply" button when it is not Easy Apply (it leads to the company's own site). */
 function findExternalApply(): HTMLElement | null {
   const open = dialogs();
-  return deepAll<HTMLElement>("a, button").find((b) => visible(b) && !open.some((d) => d.contains(b)) && /(^|\s)apply(\s|$)/.test(labelOf(b)) && !/easy apply|filter|saved|applied|alert/.test(labelOf(b))) ?? null;
+  const found = deepAll<HTMLElement>("a, button").filter((b) => visible(b) && !open.some((d) => d.contains(b)) && /(^|\s)apply(\s|$)/.test(labelOf(b)) && !/easy apply|filter|saved|applied|alert/.test(labelOf(b)));
+  const direct = (b: HTMLElement) => /externalapply|\/safety\/go|company website|company site/i.test(`${(b as HTMLAnchorElement).href ?? ""} ${b.getAttribute("aria-label") ?? ""}`);
+  const area = jobPaneEl();
+  const candidates = found.filter((b) => isApplyButtonOf(b) || !notTheJobPane(b));
+  const mine = area ? candidates.filter((b) => area.contains(b)) : [];
+  return mine.find(direct) ?? mine[0] ?? candidates.find(direct) ?? candidates[0] ?? found.find(direct) ?? null;
 }
 
 type Action = { kind: "submit" | "review" | "next"; el: HTMLElement; enabled: boolean };
@@ -166,11 +404,11 @@ const NOT_FORWARD = /dismiss|close|back|save|discard|cancel|upload|remove|delete
 function findAction(modal: HTMLElement): Action | null {
   const buttons = deepAll<HTMLButtonElement>("button", modal).filter(visible);
   const make = (kind: Action["kind"], el: HTMLButtonElement): Action => ({ kind, el, enabled: !el.disabled && el.getAttribute("aria-disabled") !== "true" });
-  const submit = buttons.find((b) => /submit application/.test(labelOf(b)));
+  const submit = buttons.find((b) => /submit\b|submit application/.test(labelOf(b)));
   if (submit) return make("submit", submit);
-  const review = buttons.find((b) => /review (your )?application|^\s*review\s*$/.test(labelOf(b)));
+  const review = buttons.find((b) => /review\b|review (your )?application/.test(labelOf(b)));
   if (review) return make("review", review);
-  const next = buttons.find((b) => /continue to next step|^\s*(next|continue)\s*$/.test(labelOf(b)));
+  const next = buttons.find((b) => /next\b|continue\b|continue to next step/.test(labelOf(b)));
   if (next) return make("next", next);
   // Different wording: the step's primary button, as long as it is not one of the "other" buttons.
   const primary = buttons.filter((b) => /primary/.test(b.className) && !NOT_FORWARD.test(labelOf(b))).at(-1);
@@ -192,6 +430,70 @@ function applyStandingToggles(modal: HTMLElement) {
   }
 }
 
+/** The error LinkedIn shows for a box (its inline message, or aria-invalid), or "" when the box is not flagged. */
+function errorOf(el: HTMLElement): string {
+  for (let box: HTMLElement | null = el.parentElement, up = 0; box && up < 4; up++, box = box.parentElement) {
+    const found = deepAll<HTMLElement>(".artdeco-inline-feedback--error, [role=alert], [class*='error' i]", box).find((e) => visible(e) && !e.contains(el) && clean(e.textContent).length > 0 && clean(e.textContent).length < 160);
+    if (found) return clean(found.textContent);
+  }
+  return el.getAttribute("aria-invalid") === "true" ? "invalid" : "";
+}
+
+/** The question a box answers: its label, else the nearest text above it. */
+function labelFor(el: HTMLElement): string {
+  const own = el.id ? deepAll<HTMLElement>(`label[for="${CSS.escape(el.id)}"]`)[0] : undefined;
+  return clean(own?.textContent || el.getAttribute("aria-label") || el.closest("div")?.parentElement?.querySelector("label, legend")?.textContent || "").slice(0, 200);
+}
+
+/** One plain number out of "3 to 6 years", "15 Days", "2+", "1 month": the first number; months / weeks become days when the box asks for days. Null when there is none. */
+function plainNumber(value: string, around: string): string | null {
+  const m = value.match(/(\d+(?:\.\d+)?)\s*(days?|weeks?|months?|years?|yrs?)?/i);
+  if (!m) return null;
+  let n = Number(m[1]);
+  const unit = (m[2] ?? "").toLowerCase();
+  if (/\bdays?\b/i.test(around) && /^months?$/.test(unit)) n *= 30;
+  else if (/\bdays?\b/i.test(around) && /^weeks?$/.test(unit)) n *= 7;
+  return String(n);
+}
+
+const NUMERIC_BOX = /how many|number of|years?\b|months?\b|\bdays?\b|\bctc\b|\blpa\b|salary|compensation|notice period|\bage\b|percentage|\bgpa\b|\bcgpa\b/i;
+
+/**
+ * Boxes LinkedIn rejects ("Invalid input", "Enter a whole number"). For each one the box's own rules are read (type, input mode, pattern,
+ * length, the question, the error). A box that wants a number gets the plain number by rule; every other case (and a number that is still
+ * refused) is handed to the AI, which works out what the box expects. Returns how many boxes were changed.
+ */
+async function fixRejectedFields(modal: HTMLElement, send: Send, info: JobInfo, where: string): Promise<number> {
+  let changed = 0;
+  const boxes = deepAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea", modal).filter((i) => visible(i) && !/^(hidden|checkbox|radio|file|submit|button)$/.test((i as HTMLInputElement).type));
+  for (const el of boxes) {
+    const error = errorOf(el);
+    if (!error || /required|please (enter|select|make)/i.test(error) && !el.value) continue; // an empty required box is the question engine's job
+    const label = labelFor(el);
+    const wantsNumber = el.type === "number" || /numeric|decimal/.test(el.inputMode) || /\\d/.test((el as HTMLInputElement).pattern) || NUMERIC_BOX.test(label) || /number|digit|decimal|whole/i.test(error);
+    const around = clean(el.closest("div")?.parentElement?.textContent).slice(0, 240);
+
+    let next: string | null = null;
+    if (wantsNumber && el.value && !/^\d+(\.\d+)?$/.test(el.value.trim())) next = plainNumber(el.value, `${label} ${around}`);
+    if (next === null || next === el.value) {
+      // The rule has nothing to change (or the number was refused too): the AI reads the box's rules and the error.
+      const reply = await send<{ value?: string | null }>({
+        type: "liApplyAnswers",
+        job: info,
+        request: { action: "fixfield", field: { label, value: el.value, error, type: el.type, inputMode: el.inputMode, pattern: (el as HTMLInputElement).pattern || undefined, maxLength: el.maxLength > 0 ? el.maxLength : undefined, min: (el as HTMLInputElement).min || undefined, max: (el as HTMLInputElement).max || undefined, placeholder: el.placeholder || undefined } },
+      });
+      next = typeof reply?.value === "string" ? reply.value : null;
+    }
+    if (next !== null && next !== el.value) {
+      await say(send, `${where}: "${label.slice(0, 50)}" was refused ("${error.slice(0, 40)}"), changing "${el.value.slice(0, 20)}" to "${next.slice(0, 20)}"`);
+      setFieldValue(el as HTMLInputElement, next);
+      changed++;
+      await sleep(300);
+    }
+  }
+  return changed;
+}
+
 /** "1/4 pages" in the window header. */
 function pageInfo(modal: HTMLElement): { cur: number; total: number } | null {
   const m = modal.innerText.match(/(\d+)\s*\/\s*(\d+)\s*pages?/i);
@@ -211,7 +513,12 @@ function describeFields(modal: HTMLElement): string {
 
 const stepSignature =(modal: HTMLElement) => `${pageInfo(modal)?.cur ?? "?"}|${clean(modal.innerText).slice(0, 300)}`;
 
-const firstError = (root: ParentNode) => clean(deepAll(".artdeco-inline-feedback--error, [role=alert]", root)[0]?.textContent).slice(0, 200) || "no reason shown";
+const firstError = (root: ParentNode) =>
+  clean(
+    deepAll<HTMLElement>(".artdeco-inline-feedback--error, [role=alert]", root)
+      .map((e) => clean(e.textContent))
+      .find((t) => t && !/job alert|alert was created|manage alerts|notification/i.test(t))
+  ).slice(0, 200) || "no reason shown";
 const buttonsIn = (modal: HTMLElement) => deepAll<HTMLElement>("button", modal).filter(visible).map((b) => clean(b.getAttribute("aria-label") || b.textContent).slice(0, 30)).filter(Boolean).join(" / ");
 
 /** Leaves the application window without sending anything. */
@@ -267,17 +574,164 @@ function wantsResumeUpload(modal: HTMLElement): boolean {
 /** The small status box in the corner: what the bot is doing right now. It also goes to the portal card, so a stall can be seen from either side. */
 let statusBox: HTMLElement | null = null;
 let lastStatus = "";
-export async function say(send: Send, text: string, quiet = false) {
+const HISTORY_KEY = "cusAssistSteps";
+/**
+ * The marks that are kept for 30 days (see handleMark in the background worker): "this job passed the resume check", "an email was sent for
+ * this job". Per candidate, so two candidates in one browser never share a mark. Unlike the step list they outlive the tab.
+ */
+const markKey = (key: string) => `${(runContext.candidate?.email ?? "").toLowerCase()}|${key}`;
+export const getMark = async (send: Send, key: string): Promise<string | null> => (await send<{ value?: string | null }>({ type: "liMark", op: "get", key: markKey(key) }))?.value ?? null;
+export const setMark = (send: Send, key: string, value: string) => send({ type: "liMark", op: "set", key: markKey(key), value });
+export const removeMark = (send: Send, key: string) => send({ type: "liMark", op: "remove", key: markKey(key) });
+
+/**
+ * Erases everything a run left behind in this tab: the step list, the step counter, the AI's notes, sign-in counters and the "already
+ * emailed / already checked" markers (every key this extension keeps in session storage starts with "cus"). Also takes the step box off the
+ * page unless `keepBox` (a failed run's box stays up for a while so its message can be read).
+ */
+export function clearRunTraces(keepBox = false) {
+  try {
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith("cus")) sessionStorage.removeItem(key);
+  } catch {
+    /* no storage, nothing to erase */
+  }
+  if (!keepBox && statusBox) {
+    const root = statusBox.getRootNode();
+    if (root instanceof ShadowRoot) root.host.remove();
+    statusBox = null;
+  }
+}
+
+/** Only the last 50 steps are kept, shown and sent to the supervisor; older ones are dropped as new ones arrive. */
+const HISTORY_MAX = 50;
+
+/** Kept across page loads in this tab, so the box shows the full run history. */
+function stepHistory(add?: string): Array<{ t: number; text: string }> {
+  let list: Array<{ t: number; text: string }> = [];
+  try {
+    list = JSON.parse(sessionStorage.getItem(HISTORY_KEY) ?? "[]");
+  } catch {
+    list = [];
+  }
+  if (add && list.at(-1)?.text !== add) {
+    list.push({ t: Date.now(), text: add.slice(0, 200) });
+    list = list.slice(-HISTORY_MAX);
+    try {
+      sessionStorage.setItem(HISTORY_KEY, JSON.stringify(list));
+    } catch {
+      /* the box still shows this page's steps */
+    }
+  }
+  return list.slice(-HISTORY_MAX);
+}
+
+/** Puts the box back on top of the top layer: a window that opens later (LinkedIn's application window) would otherwise cover it. */
+let lastRaised = 0;
+function raiseStatus() {
+  const host = statusBox?.getRootNode() instanceof ShadowRoot ? ((statusBox.getRootNode() as ShadowRoot).host as HTMLElement) : null;
+  if (!host || typeof host.showPopover !== "function" || Date.now() - lastRaised < 1_500) return;
+  lastRaised = Date.now();
+  try {
+    if (host.matches(":popover-open")) host.hidePopover();
+    host.showPopover();
+  } catch {
+    /* an older browser: the box stays an ordinary fixed element */
+  }
+}
+
+function drawStatus(steps: Array<{ t: number; text: string }>) {
   if (!statusBox) {
     const host = document.createElement("div");
-    host.style.cssText = "all:initial;position:fixed;left:16px;bottom:16px;z-index:2147483647";
+    // Pinned to the bottom-left corner. It grows with the steps up to 500px tall, then scrolls (every step is kept and shown).
+    // A "popover" lives in the browser's top layer, above even LinkedIn's modal <dialog> (which hides anything with a z-index).
+    host.setAttribute("popover", "manual");
+    host.style.cssText = "all:initial;position:fixed;inset:auto auto 16px 16px;margin:0;padding:0;border:0;background:transparent;overflow:visible;width:auto;height:auto;z-index:2147483647";
     const box = document.createElement("div");
-    box.style.cssText = "background:#0f172a;color:#fff;font:13px/1.4 system-ui,sans-serif;padding:8px 12px;border-radius:8px;max-width:420px;box-shadow:0 4px 16px rgba(0,0,0,.35)";
+    box.style.cssText = "box-sizing:border-box;background:#0f172a;color:#fff;font:12px/1.45 system-ui,sans-serif;padding:8px 12px;border-radius:8px;width:480px;height:auto;min-width:240px;min-height:60px;max-width:calc(100vw - 32px);max-height:min(500px,calc(100vh - 32px));overflow-y:auto;overflow-x:hidden;box-shadow:0 4px 16px rgba(0,0,0,.35)";
     host.attachShadow({ mode: "closed" }).append(box);
     document.documentElement.append(host);
     statusBox = box;
   }
-  statusBox.textContent = `CUS Assist v${ASSIST_VERSION}: ${text}`;
+  raiseStatus();
+  // Keep following the newest step unless the person scrolled up to read.
+  const follow = statusBox.scrollHeight - statusBox.scrollTop - statusBox.clientHeight < 40;
+  const keep = statusBox.scrollTop;
+  statusBox.replaceChildren();
+  const head = document.createElement("div");
+  head.style.cssText = "position:sticky;top:-8px;margin:-8px -12px 4px;padding:8px 12px 4px;background:#0f172a;font-weight:600;color:#94a3b8;display:flex;align-items:center;justify-content:space-between;gap:8px";
+  const title = document.createElement("span");
+  title.textContent = `CUS Assist v${ASSIST_VERSION} · ${steps.length} step${steps.length === 1 ? "" : "s"} `;
+  const copy = document.createElement("button");
+  copy.textContent = "Copy steps";
+  copy.style.cssText = "all:unset;cursor:pointer;font:600 11px system-ui,sans-serif;color:#fff;background:#334155;padding:3px 10px;border-radius:5px";
+  copy.addEventListener("click", async () => {
+    const text = steps.map((s) => `${new Date(s.t).toLocaleTimeString([], { hour12: false })} ${s.text}`).join("\n");
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      // The clipboard API can refuse inside a page: the old edit-command route still works from a click.
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.style.cssText = "position:fixed;left:-9999px";
+      statusBox?.append(area);
+      area.select();
+      ok = document.execCommand("copy");
+      area.remove();
+    }
+    copy.textContent = ok ? "Copied ✓" : "Copy failed";
+    setTimeout(() => (copy.textContent = "Copy steps"), 1_500);
+  });
+  head.append(title, copy);
+  statusBox.append(head);
+  steps.forEach((step, i) => {
+    const row = document.createElement("div");
+    const last = i === steps.length - 1;
+    row.style.cssText = `display:flex;gap:6px;${last ? "color:#fff;font-weight:600" : "color:#cbd5e1"}`;
+    const time = document.createElement("span");
+    time.style.cssText = "flex:none;color:#64748b;font-variant-numeric:tabular-nums";
+    time.textContent = new Date(step.t).toLocaleTimeString([], { hour12: false });
+    const body = document.createElement("span");
+    body.style.cssText = "min-width:0;overflow-wrap:anywhere";
+    body.textContent = step.text;
+    row.append(time, body);
+    statusBox!.append(row);
+  });
+  statusBox.scrollTop = follow ? statusBox.scrollHeight : keep;
+}
+
+/** Every this many steps the run's recent steps are sent to the supervisor (see runSupervisor.ts on the server). */
+const REVIEW_EVERY = 50;
+let reviewing = false;
+let memoryStepCount = 0;
+function countStep(): number {
+  try {
+    const n = Number(sessionStorage.getItem("cusStepN") ?? "0") + 1;
+    sessionStorage.setItem("cusStepN", String(n));
+    return n;
+  } catch {
+    return ++memoryStepCount;
+  }
+}
+
+async function reviewRun(send: Send) {
+  if (reviewing) return;
+  reviewing = true;
+  try {
+    const steps = stepHistory().slice(-REVIEW_EVERY).map((s) => s.text.slice(0, 200));
+    const reply = await send<{ note?: string }>({ type: "liReview", steps });
+    if (reply?.note) drawStatus(stepHistory(`run review: ${reply.note}`));
+  } catch {
+    /* a review that fails changes nothing */
+  } finally {
+    reviewing = false;
+  }
+}
+
+export async function say(send: Send, text: string, quiet = false) {
+  drawStatus(stepHistory(text));
+  if (countStep() % REVIEW_EVERY === 0) void reviewRun(send);
   if (!quiet && text !== lastStatus) {
     lastStatus = text;
     await send({ type: "liApplyProgress", state: "RUNNING", message: `v${ASSIST_VERSION} · ${text}` });
@@ -289,46 +743,157 @@ export function within<T>(work: Promise<T>, ms: number): Promise<T | null> {
   return Promise.race([work, new Promise<null>((r) => setTimeout(() => r(null), ms))]);
 }
 
-const JOB_BUDGET_MS = 6 * 60_000;
+/** A whole application may take this long, AI help included. */
+const JOB_BUDGET_MS = 15 * 60_000;
+/** How many times the AI is asked to get an application moving again before it is left. */
+const MAX_JOB_RESCUES = 6;
+/** Endings the AI is not asked about: only the candidate (or the person at the keyboard) can fix these. */
+const NO_RESCUE = /needs the candidate's answer|verification was not completed|took too long/i;
+const RETRY = Symbol("retry");
+type JobResult = { outcome: ApplyOutcome | "EXTERNAL"; reason?: string };
+type Help = (reason: string) => Promise<{ acted: boolean; gaveUp?: string }>;
 
-export async function applyToJob(job: JobCard, candidate: AssistCandidate, send: Send): Promise<{ outcome: ApplyOutcome | "EXTERNAL"; reason?: string }> {
-  const fail = (reason: string) => ({ outcome: "FAILED" as const, reason });
+/** The address behind an Apply button, if it is a link (or sits inside one). */
+function linkBehind(button: HTMLElement): string | undefined {
+  const a = button.closest<HTMLAnchorElement>("a[href]") ?? button.querySelector<HTMLAnchorElement>("a[href]");
+  const href = a?.href ?? button.getAttribute("data-href") ?? button.getAttribute("data-url") ?? undefined;
+  return href && /^https?:/i.test(href) ? href : undefined;
+}
+
+/** Runs `act` and returns the address the page tried to open in a new window while it ran (see main-world.ts). */
+export function captureOpen(act: () => void, ms: number): Promise<string | null> {
+  return new Promise<string | null>((resolve) => {
+    const finish = (url: string | null) => {
+      window.removeEventListener("message", onMessage);
+      window.postMessage({ source: "cus-assist-isolated", type: "capture", on: false }, location.origin);
+      clearTimeout(timer);
+      resolve(url);
+    };
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { source?: string; type?: string; url?: string } | null;
+      if (event.source === window && data?.source === "cus-assist-main" && data.type === "open" && typeof data.url === "string") finish(data.url);
+    };
+    const timer = setTimeout(() => finish(null), ms);
+    window.addEventListener("message", onMessage);
+    window.postMessage({ source: "cus-assist-isolated", type: "capture", on: true }, location.origin);
+    setTimeout(act, 200); // the switch is delivered as a message: give it a moment before the click
+  });
+}
+
+/**
+ * Presses a job's own "Apply" button (the one that leads to the company's site) and gets that site opened in a tab of the run.
+ * Returns what to do next: EXTERNAL when the site is opening, otherwise the reason it did not.
+ */
+async function handOver(outside: HTMLElement, send: Send, label: string): Promise<JobResult | { stuck: string }> {
+  await say(send, `${label}: opening the company's own application site (pressing <${outside.tagName.toLowerCase()}> "${clean(outside.getAttribute("aria-label") || outside.textContent).slice(0, 40)}"${linkBehind(outside) ? " with a link" : ""})`);
+  const company = readCompany();
+  const before = location.href;
+  // A link is opened by the extension itself (a page script cannot open a tab); a button's window.open is caught on the way out.
+  const href = linkBehind(outside) ?? (await captureOpen(() => press(outside), 6_000));
+  if (href) {
+    await send({ type: "liApplyExternal", url: href, company });
+    return { outcome: "EXTERNAL" };
+  }
+  if (location.href !== before) return { outcome: "EXTERNAL" }; // the button took this tab to the next page itself
+  if (((await send<{ count: number }>({ type: "liApplyExtCount" }))?.count ?? 0) > 0) return { outcome: "EXTERNAL" };
+  return { stuck: `Pressed "${clean(outside.textContent) || "Apply"}" on the job page but the company's application did not open (${describeScreen()})` };
+}
+
+/**
+ * One go at the job: land on its page, open the application, fill and press through it. Whenever it cannot go any further
+ * it asks `help` (the AI looks at the page and acts); RETRY means the page was worked on, so the caller starts this over
+ * on whatever the page is now.
+ */
+async function attemptJob(job: JobCard, candidate: AssistCandidate, send: Send, help: Help, startedAt: number, round: number): Promise<JobResult | typeof RETRY> {
+  const fail = async (reason: string): Promise<JobResult | typeof RETRY> => {
+    const helped = await help(reason);
+    if (helped.acted) return RETRY;
+    const why = helped.gaveUp ? `${reason}. AI: ${helped.gaveUp.slice(0, 150)}` : reason;
+    if (findModal()) await dismiss();
+    await say(send, `failed: ${why}`, true);
+    return { outcome: "FAILED", reason: why };
+  };
   const info: JobInfo = { title: job.title, company: job.company ?? "" };
   const backend = answerBackend(send, info);
   const label = `${job.title}${job.company ? ` at ${job.company}` : ""}`;
-  const startedAt = Date.now();
 
   await say(send, `opening ${label}`);
-  if (!(await clearChallenge(send))) return fail("Verification was not completed in time");
-  const apply = await waitFor(findApplyButton, 12_000);
-  if (!apply) {
-    if (/see application|you applied|applied \d+ (minute|hour|day|week)/i.test(pageText())) return { outcome: "SKIPPED", reason: "Already applied" };
-    const outside = findExternalApply();
-    if (!outside) return { outcome: "SKIPPED", reason: "No Apply button on this job (it may be closed)" };
-    // The application is on the company's own site: hand over to the tab that opens, which fills and submits it there.
-    await say(send, `${label}: opening the company's own application site`);
-    const href = outside instanceof HTMLAnchorElement && /^https?:/i.test(outside.href) ? outside.href : undefined;
-    // A page script cannot open a new tab by clicking (the browser blocks it), so a link is opened by the extension itself.
-    await send({ type: "liApplyExternal", url: href, company: readCompany() });
-    if (!href) press(outside);
-    return { outcome: "EXTERNAL" };
+  if (sent()) return { outcome: "APPLIED" };
+  // The employer's site may already be open in a tab of this run (the AI's click or an earlier round opened it): nothing more to press here.
+  if (((await send<{ count: number }>({ type: "liApplyExtCount" }))?.count ?? 0) > 0) return { outcome: "EXTERNAL" };
+
+  // This tab must be on the job itself, not still on the search results (or wherever a click took it). Once per job.
+  const goKey = `cusLiGo:${job.id}`;
+  if (round === 0 && !findModal() && !location.href.includes(job.id) && !/^\/(safety|checkpoint|uas)\b/.test(location.pathname) && !sessionStorage.getItem(goKey)) {
+    sessionStorage.setItem(goKey, "1");
+    await say(send, `${label}: not on the job page yet, going there`, true);
+    location.assign(job.url ?? `https://www.linkedin.com/jobs/view/${job.id}/`);
+    return new Promise(() => undefined); // the new page picks the task up again
   }
-  apply.click();
-  // The window is the one headed "Apply to <company>".
-  if (!(await waitFor(findModal, 12_000))) return fail(`The application window could not be found on the page (${describeScreen()})`);
+  if (!(await clearChallenge(send))) return fail("Verification was not completed in time");
+
+  // Only a job the resume fits is started: no draft, no failure, the job is just left (and remembered).
+  if (!findModal()) {
+    const mismatch = await resumeFitSkip(job, send);
+    if (mismatch) {
+      await say(send, `${label}: skipping. ${mismatch}`, true);
+      return { outcome: "SKIPPED", reason: mismatch };
+    }
+  }
+
+  // The application may already be open (an earlier round, or the AI, opened it).
+  let modal = findModal();
+  if (!modal) {
+    // Either kind of Apply button, whichever shows first (no ten-second wait for an Easy Apply that an external job never has).
+    await waitFor(() => findApplyButton() ?? findExternalApply(), 12_000);
+    const apply = findApplyButton();
+    if (!apply) {
+      if (/see application|you applied|bapplied\s+\d+\s+(minute|hour|day|week|month)s?\s+ago|application submitted/i.test(jobPaneText())) {
+        await say(send, `${label}: already applied`);
+        return { outcome: "SKIPPED", reason: "Already applied" };
+      }
+      const outside = findExternalApply() ?? (await waitFor(findExternalApply, 2_000));
+      if (outside) {
+        const result = await handOver(outside, send, label);
+        return "stuck" in result ? fail(result.stuck) : result;
+      }
+      // The posting asks for an application by email (no Apply button, an address to send the resume to): written and sent from Gmail.
+      const mailed = await emailApplyIfAsked(send, job);
+      if (mailed) {
+        await say(send, `${label}: ${mailed.reason}`, true);
+        return { outcome: mailed.outcome, reason: mailed.reason };
+      }
+      // A page that is still drawing (or did not finish loading) is not a closed job: reload it once before going further.
+      const retryKey = `cusLiReload:${job.id}`;
+      if (!sessionStorage.getItem(retryKey)) {
+        sessionStorage.setItem(retryKey, "1");
+        await say(send, `${label}: no Apply button yet, reloading the job page once`, true);
+        location.reload();
+        return new Promise(() => undefined);
+      }
+      // Not found by the usual ways: the AI looks at the page. Only a job that is really closed ends here.
+      const helped = await help("There is no Apply or Easy Apply button that the automation can find on this LinkedIn job page. Find the control that starts the application and press it. If the job says it is closed, no longer accepting applications, or already applied, give up.");
+      if (helped.acted) return RETRY;
+      await say(send, `${label}: no Apply button on this job${helped.gaveUp ? ` (${helped.gaveUp.slice(0, 100)})` : ""}`);
+      return { outcome: "SKIPPED", reason: `No Apply button on this job${helped.gaveUp ? `: ${helped.gaveUp.slice(0, 150)}` : " (it may be closed)"}` };
+    }
+
+    // LinkedIn re-draws the page right after the first click (the job view turns into the results layout), and that first click
+    // is often lost. So: press, wait a few seconds, and press the freshly drawn button again before asking anyone for help.
+    for (let click = 1; click <= 3 && !modal; click++) {
+      await say(send, `${label}: clicking Easy Apply${click > 1 ? ` (try ${click})` : ""}`);
+      press(click === 1 ? apply : findApplyButton() ?? apply);
+      modal = await waitFor(findModal, click === 1 ? 6_000 : 7_000);
+    }
+    if (!modal) return fail(`The application window could not be found on the page after pressing Easy Apply (${describeScreen()})`);
+  }
 
   let stuck = 0;
   let lastMissing: string[] = [];
-  for (let step = 0; step < 15; step++) {
-    await sleep(1_200);
-    if (Date.now() - startedAt > JOB_BUDGET_MS) {
-      await dismiss();
-      return fail(`Took too long on this application (last step: ${lastStatus})`);
-    }
-    if (!(await clearChallenge(send))) {
-      await dismiss();
-      return fail("Verification was not completed in time");
-    }
+  for (let step = 0; step < 25; step++) {
+    await pause(1_800, 3_800);
+    if (Date.now() - startedAt > JOB_BUDGET_MS) return fail(`Took too long on this application (last step: ${lastStatus})`);
+    if (!(await clearChallenge(send))) return fail("Verification was not completed in time");
     let modal = findModal();
     if (!modal) return sent() ? { outcome: "APPLIED" } : fail("The application window closed unexpectedly");
     const pages = pageInfo(modal);
@@ -351,27 +916,21 @@ export async function applyToJob(job: JobCard, candidate: AssistCandidate, send:
     lastMissing = questions?.requiredMissing ?? [];
     // A required question only the candidate can answer: it is saved on their profile, so leave this one and go on.
     const blocking = (questions?.requiredMissing ?? []).filter((l) => questions?.needsPerson.includes(l));
-    if (blocking.length > 0) {
-      await dismiss();
-      return fail(`Needs the candidate's answer: ${blocking.slice(0, 3).join("; ")}. Saved on their profile.`);
-    }
+    if (blocking.length > 0) return fail(`Needs the candidate's answer: ${blocking.slice(0, 3).join("; ")}. Saved on their profile.`);
 
     applyStandingToggles(modal);
 
     // 4. Forward. The form is re-read first because answering can re-draw the window.
     modal = findModal();
-    if (!modal) return fail("The application window closed unexpectedly");
+    if (!modal) return sent() ? { outcome: "APPLIED" } : fail("The application window closed unexpectedly");
     let action = findAction(modal);
     if (action && !action.enabled) {
       await waitFor(() => (action = findAction(modal!)) && action.enabled, 6_000);
     }
-    if (!action) {
-      const buttons = buttonsIn(modal);
-      await dismiss();
-      return fail(`Could not find the Next or Submit button (buttons seen: ${buttons || "none"})`);
-    }
+    if (!action) return fail(`Could not find the Next or Submit button (buttons seen: ${buttonsIn(modal) || "none"})`);
 
     if (action.kind === "submit") {
+      await pause(1_500, 3_500); // a person reads the summary before submitting
       await say(send, `${where}: submitting`);
       // "Follow company" is ticked by default and is not part of applying.
       const follow = deepAll<HTMLInputElement>("input#follow-company-checkbox", modal)[0];
@@ -382,11 +941,10 @@ export async function applyToJob(job: JobCard, candidate: AssistCandidate, send:
         deepAll<HTMLElement>('button[aria-label="Dismiss"]').find(visible)?.click();
         return { outcome: "APPLIED" };
       }
-      const why = firstError(modal);
-      await dismiss();
-      return fail(`LinkedIn did not confirm the submission: ${why}`);
+      return fail(`LinkedIn did not confirm the submission: ${firstError(modal)}`);
     }
 
+    await pause(900, 2_200); // a look over the step before moving on
     await say(send, `${where}: clicking ${action.kind === "review" ? "Review" : "Next"}`);
     const before = stepSignature(modal);
     press(action.el);
@@ -400,10 +958,21 @@ export async function applyToJob(job: JobCard, candidate: AssistCandidate, send:
     }
     // Still on the same step: LinkedIn is asking for something that was not filled in.
     stuck += 1;
+    // A box LinkedIn rejected ("Invalid input"): read what it expects and correct it (by rule, else with the AI), then press again.
+    if ((await fixRejectedFields(modal, send, info, where)) > 0) {
+      stuck = 0;
+      continue;
+    }
     if (stuck >= 2) {
+      const detail = `${where} did not move on after clicking ${action.kind === "review" ? "Review" : "Next"}. LinkedIn says: ${firstError(modal)}.${lastMissing.length ? ` Needs an answer from the candidate: ${lastMissing.slice(0, 3).join("; ")}.` : ""} Fields: ${describeFields(modal)}`;
+      // The AI looks at the step first and fixes what it can (a field the form engine could not read, a choice to make).
+      const helped = await help(detail);
+      if (helped.acted) {
+        stuck = 0;
+        continue;
+      }
       // Never walk away from a half-done application. Say exactly what is wrong, wait for the person to sort it
       // out in this tab, and carry on from wherever they leave it.
-      const detail = `${where} did not move on after clicking ${action.kind === "review" ? "Review" : "Next"}. LinkedIn says: ${firstError(modal)}.${lastMissing.length ? ` Needs an answer from the candidate: ${lastMissing.slice(0, 3).join("; ")}.` : ""} Fields: ${describeFields(modal)}`;
       await send({ type: "liApplyProgress", state: "PAUSED", message: `Needs you: ${detail} Fix it in the LinkedIn tab (or click Next yourself) and the run continues.`.slice(0, 290) });
       const resumed = await waitFor(() => {
         const m = findModal();
@@ -412,33 +981,69 @@ export async function applyToJob(job: JobCard, candidate: AssistCandidate, send:
       await send({ type: "liApplyProgress", state: "RUNNING", message: "Continuing…" });
       if (!resumed) {
         await dismiss();
-        return fail(detail);
+        return { outcome: "FAILED", reason: detail };
       }
       stuck = 0;
     }
   }
-  await dismiss();
   return fail("The application had too many steps");
+}
+
+export async function applyToJob(job: JobCard, candidate: AssistCandidate, send: Send): Promise<JobResult> {
+  const info: JobInfo = { title: job.title, company: job.company ?? "" };
+  const jobId = `li:${job.id}`;
+  const state = loadAgentState(jobId);
+  saveAgentState(jobId, state);
+  const help: Help = async (reason) => {
+    if (NO_RESCUE.test(reason) || state.rescues >= MAX_JOB_RESCUES || Date.now() - state.startedAt > JOB_BUDGET_MS) return { acted: false };
+    state.rescues += 1;
+    saveAgentState(jobId, state);
+    return rescue(send, candidate, info, state, jobId, reason);
+  };
+  // Each RETRY is the AI having worked on the page; the job starts over from whatever the page now shows.
+  for (let round = 0; round <= MAX_JOB_RESCUES + 1; round++) {
+    const result = await attemptJob(job, candidate, send, help, state.startedAt, round);
+    if (result !== RETRY) return result;
+    await sleep(1_200);
+  }
+  return { outcome: "FAILED", reason: "The AI could not get this application through" };
 }
 
 /** Content-script entry: if this tab is the Start run's tab, do the task for this page and report back. */
 export async function runLinkedInApplyIfAsked(send: Send) {
   if (window !== window.top || !/(^|\.)linkedin\.com$/.test(location.hostname)) return;
-  const task = await send<{ kind: "search" | "job" | "external"; seq: number; job?: JobCard; candidate?: AssistCandidate; delayMs?: number } | null>({ type: "liApplyTask" });
+  const task = await send<{ kind: "search" | "job" | "external"; seq: number; search?: LinkedInSearchSpec; job?: JobCard; candidate?: AssistCandidate; delayMs?: number } | null>({ type: "liApplyTask" });
+  if (task?.candidate) runContext.candidate = task.candidate;
   if (!task?.kind || task.kind === "external") return;
   try {
     if (!(await clearChallenge(send))) throw new Error("Verification was not completed in time");
     if (task.kind === "search") {
-      await send({ type: "liApplyResult", seq: task.seq, kind: "search", jobs: await readSearchResults() });
+      // Nothing is searched or applied until the portal shows the candidate as signed in.
+      if (!(await ensureLinkedInSignedIn(send))) throw new Error("LinkedIn was not signed in, so the run was stopped");
+      // The candidate's city is set in the page and checked; jobs from other places are never used.
+      const set = await applyLinkedInSearch(task.search, send, task.candidate).catch(async (err) => {
+        await say(send, `LinkedIn: could not set the location (${err instanceof Error ? err.message : "error"})`, true);
+        return null;
+      });
+      let jobs = await readSearchResults();
+      // When the page really shows the candidate's place, LinkedIn already chose these jobs by distance (a town nearby is fine). Only
+      // when the place could not be set are the cards filtered by their text.
+      if (task.search?.location && !(set?.confirmed ?? false)) {
+        const inPlace = keepInPlace(jobs, task.search);
+        await say(send, `LinkedIn: ${inPlace.length} of ${jobs.length} jobs are in ${task.search.location.split(",")[0]} (the page shows "${set?.shown || "another place"}")`, true);
+        jobs = inPlace;
+      } else await say(send, `LinkedIn: ${jobs.length} jobs found`, true);
+      await send({ type: "liApplyResult", seq: task.seq, kind: "search", jobs });
     } else if (task.job && task.candidate) {
       // Applications are paced; the box counts down so a wait never looks like a stall.
-      for (let left = Math.round((task.delayMs ?? 0) / 1000); left > 0; left--) {
-        await say(send, `next application in ${left}s: ${task.job.title}`, true);
-        await sleep(1_000);
-      }
+      await waitHumanPace(send, task.job.title, task.delayMs ?? 0);
       const company = readCompany();
       const r = await applyToJob(task.job, task.candidate, send);
-      if (r.outcome !== "EXTERNAL") await send({ type: "liApplyResult", seq: task.seq, kind: "job", company, ...r });
+      if (r.outcome !== "EXTERNAL") {
+        // Shown in the box (it survives the next page load) so it is clear why the run left this job.
+        await say(send, `job result: ${r.outcome}${r.reason ? ` (${r.reason.slice(0, 150)})` : ""}. Moving on`, true);
+        await send({ type: "liApplyResult", seq: task.seq, kind: "job", company, ...r });
+      }
     }
   } catch (err) {
     const message = err instanceof Error ? err.message : "Could not read LinkedIn";

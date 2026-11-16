@@ -5,6 +5,8 @@ import { readStoredFile } from "@/lib/storage/fileStorage";
 const CONTENT_TYPES: Record<string, string> = {
   pdf: "application/pdf",
   txt: "text/plain",
+  png: "image/png",
+  jpg: "image/jpeg",
 };
 
 export async function GET(_req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {

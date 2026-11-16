@@ -17,6 +17,15 @@ interface Details {
   noticePeriod?: string;
   expectedSalary?: number;
   currency?: string;
+  currentSalary?: number;
+  servingNoticePeriod?: boolean;
+  lastWorkingDay?: string;
+  reasonForChange?: string;
+  willingToTravel?: boolean;
+  dateOfBirth?: string;
+  gender?: string;
+  nationality?: string;
+  maritalStatus?: string;
 }
 
 type YesNo = "" | "yes" | "no";
@@ -27,6 +36,7 @@ const FIELDS_NEEDED: Array<[keyof Details | "address.city" | "address.country", 
   ["workAuthorization", "work authorization"],
   ["requiresSponsorship", "visa sponsorship"],
   ["address.city", "address"],
+  ["currentSalary", "current salary (CTC)"],
   ["noticePeriod", "notice period (in the profile section)"],
   ["expectedSalary", "expected salary (in the profile section)"],
 ];
@@ -44,6 +54,15 @@ export function ApplicationDetailsCard({ endpoint, audience }: { endpoint: strin
     workAuthorization: "",
     requiresSponsorship: "" as YesNo,
     willingToRelocate: "" as YesNo,
+    currentSalary: "",
+    servingNoticePeriod: "" as YesNo,
+    lastWorkingDay: "",
+    reasonForChange: "",
+    willingToTravel: "" as YesNo,
+    dateOfBirth: "",
+    gender: "",
+    nationality: "",
+    maritalStatus: "",
     line1: "",
     line2: "",
     city: "",
@@ -75,6 +94,15 @@ export function ApplicationDetailsCard({ endpoint, audience }: { endpoint: strin
           workAuthorization: c.workAuthorization ?? "",
           requiresSponsorship: toYesNo(c.requiresSponsorship),
           willingToRelocate: toYesNo(c.willingToRelocate),
+          currentSalary: c.currentSalary != null ? String(c.currentSalary) : "",
+          servingNoticePeriod: toYesNo(c.servingNoticePeriod),
+          lastWorkingDay: c.lastWorkingDay ?? "",
+          reasonForChange: c.reasonForChange ?? "",
+          willingToTravel: toYesNo(c.willingToTravel),
+          dateOfBirth: c.dateOfBirth ?? "",
+          gender: c.gender ?? "",
+          nationality: c.nationality ?? "",
+          maritalStatus: c.maritalStatus ?? "",
           line1: c.address?.line1 ?? "",
           line2: c.address?.line2 ?? "",
           city: c.address?.city ?? "",
@@ -93,7 +121,7 @@ export function ApplicationDetailsCard({ endpoint, audience }: { endpoint: strin
     };
   }, [endpoint]);
 
-  const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm((f) => ({ ...f, [key]: e.target.value }));
+  const set = (key: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => setForm((f) => ({ ...f, [key]: e.target.value }));
 
   async function save() {
     setSaving(true);
@@ -103,11 +131,21 @@ export function ApplicationDetailsCard({ endpoint, audience }: { endpoint: strin
         workAuthorization: form.workAuthorization.trim(),
         requiresSponsorship: fromYesNo(form.requiresSponsorship),
         willingToRelocate: fromYesNo(form.willingToRelocate),
+        currentSalary: form.currentSalary.trim() ? Number(form.currentSalary) : null,
+        servingNoticePeriod: fromYesNo(form.servingNoticePeriod),
+        lastWorkingDay: form.lastWorkingDay.trim(),
+        reasonForChange: form.reasonForChange.trim(),
+        willingToTravel: fromYesNo(form.willingToTravel),
+        dateOfBirth: form.dateOfBirth.trim(),
+        gender: form.gender.trim(),
+        nationality: form.nationality.trim(),
+        maritalStatus: form.maritalStatus.trim(),
         address: { line1: form.line1.trim(), line2: form.line2.trim(), city: form.city.trim(), state: form.state.trim(), postalCode: form.postalCode.trim(), country: form.country.trim() },
         linkedinUrl: form.linkedinUrl.trim(),
         portfolioUrl: form.portfolioUrl.trim(),
         githubUrl: form.githubUrl.trim(),
       };
+      if (body.currentSalary !== null && (!Number.isFinite(body.currentSalary) || body.currentSalary < 0)) throw new Error("Current salary must be a number (the yearly amount)");
       for (const url of [body.linkedinUrl, body.portfolioUrl, body.githubUrl]) {
         if (url && !/^https?:\/\/\S+\.\S+/i.test(url)) throw new Error(`"${url}" isn't a full web address (it should start with https://)`);
       }
@@ -158,6 +196,70 @@ export function ApplicationDetailsCard({ endpoint, audience }: { endpoint: strin
               <option value="">Not specified</option>
               <option value="yes">Yes</option>
               <option value="no">No</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="text-xs font-medium text-slate-600">Salary and availability</div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div>
+            <label className={label}>Current salary / CTC (per year)</label>
+            <Input type="number" min={0} placeholder="e.g. 600000 for 6 LPA" value={form.currentSalary} onChange={set("currentSalary")} />
+          </div>
+          <div>
+            <label className={label}>Serving a notice period now?</label>
+            <select className={select} value={form.servingNoticePeriod} onChange={set("servingNoticePeriod")}>
+              <option value="">Not specified</option>
+              <option value="no">No</option>
+              <option value="yes">Yes</option>
+            </select>
+          </div>
+          <div>
+            <label className={label}>Last working day</label>
+            <Input type="date" value={form.lastWorkingDay} onChange={set("lastWorkingDay")} />
+          </div>
+        </div>
+        <p className="-mt-1 text-xs text-slate-500">The yearly amount, in the same currency as the expected salary in the profile section. Forms that ask in LPA or per month are filled by converting it. Notice period and expected salary are in the profile section above.</p>
+        <div>
+          <label className={label}>Reason for looking for a change (short, for forms that ask)</label>
+          <Input placeholder="e.g. Looking for larger scope and growth in a product company" value={form.reasonForChange} onChange={set("reasonForChange")} />
+        </div>
+        <div>
+          <label className={label}>Willing to travel?</label>
+          <select className={select} value={form.willingToTravel} onChange={set("willingToTravel")}>
+            <option value="">Not specified</option>
+            <option value="yes">Yes</option>
+            <option value="no">No</option>
+          </select>
+        </div>
+
+        <div className="text-xs font-medium text-slate-600">Personal details (optional, only used when a form asks)</div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div>
+            <label className={label}>Date of birth</label>
+            <Input type="date" value={form.dateOfBirth} onChange={set("dateOfBirth")} />
+          </div>
+          <div>
+            <label className={label}>Gender</label>
+            <select className={select} value={form.gender} onChange={set("gender")}>
+              <option value="">Not specified</option>
+              <option value="Male">Male</option>
+              <option value="Female">Female</option>
+              <option value="Other">Other</option>
+              <option value="Prefer not to say">Prefer not to say</option>
+            </select>
+          </div>
+          <div>
+            <label className={label}>Nationality</label>
+            <Input placeholder="e.g. Indian" value={form.nationality} onChange={set("nationality")} />
+          </div>
+          <div>
+            <label className={label}>Marital status</label>
+            <select className={select} value={form.maritalStatus} onChange={set("maritalStatus")}>
+              <option value="">Not specified</option>
+              <option value="Single">Single</option>
+              <option value="Married">Married</option>
+              <option value="Other">Other</option>
             </select>
           </div>
         </div>

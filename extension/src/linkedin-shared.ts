@@ -4,8 +4,9 @@ export interface ApplyPlanData {
   /** Each search carries the looser searches to try, in order, when it finds nothing. */
   searches: Array<{ keywords: string; location: string; dateLevel?: number; fallbacks?: Array<{ keywords: string; location: string; dateLevel?: number }> }>;
   remaining: number;
+  remoteOnly?: boolean;
   excludeKeywords: string[];
-  candidate: { name: string; email?: string; phone?: string; location?: string; linkedinUrl?: string; portfolioUrl?: string; githubUrl?: string };
+  candidate: { name: string; email?: string; phone?: string; location?: string; linkedinUrl?: string; portfolioUrl?: string; githubUrl?: string; yearsOfExperience?: number };
   appliedIds: string[];
   /** Applications one run sends before it finishes. */
   runTarget?: number;
@@ -23,7 +24,7 @@ export interface JobCard {
   easy?: boolean;
 }
 
-export type ApplyOutcome = "APPLIED" | "SKIPPED" | "FAILED";
+export type ApplyOutcome = "APPLIED" | "SKIPPED" | "FAILED" | "NEEDS_HUMAN";
 
 /** The job portals a Start run can work on. */
 export type ApplyPortal = "LINKEDIN" | "GLASSDOOR" | "INDEED" | "ZIPRECRUITER" | "NAUKRI";
@@ -38,8 +39,13 @@ export const isNaukriHost = (hostname: string) => /(^|\.)naukri\.com$/i.test(hos
 export const isGlassdoorHost = (hostname: string) => /(^|\.)glassdoor\.[a-z.]+$/i.test(hostname);
 
 /** Pause between one application and the next. */
-export const PACE_MS = { first: 1_500, gap: 3_000 };
+/**
+ * The pace of a run, meant to look like a person working through a list: a pause before the first job, a longer and uneven pause between
+ * jobs (about 15 to 35 seconds after an application, shorter after a job that was only read and skipped), and a few minutes' break after
+ * every five applications. All of it is randomised, so it never runs like a clock.
+ */
+export const PACE_MS = { first: 8_000, gap: 22_000, afterSkip: 9_000, breakEvery: 5, breakMin: 120_000, breakMax: 240_000 };
 export const MAX_JOBS_PER_SEARCH = 25;
 
 /** Shown in the on-page status box and the portal card so you can tell which build of the extension is running (also the version at chrome://extensions). */
-export const ASSIST_VERSION = "1.11.0";
+export const ASSIST_VERSION = "1.32.0";

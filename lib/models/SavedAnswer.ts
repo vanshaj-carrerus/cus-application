@@ -25,6 +25,8 @@ export interface ISavedAnswer extends Document {
   askedOn?: string;
   /** The form marked the question required (false: optional, so the person can skip it). */
   required?: boolean;
+  /** An AI has already checked this question (is it worth asking the candidate?). */
+  triagedAt?: Date;
   timesUsed: number;
   lastUsedAt?: Date;
   createdAt: Date;
@@ -42,6 +44,7 @@ const SavedAnswerSchema = new Schema<ISavedAnswer>(
     options: { type: [String], default: undefined },
     askedOn: String,
     required: { type: Boolean, default: false },
+    triagedAt: Date,
     timesUsed: { type: Number, default: 0 },
     lastUsedAt: Date,
   },

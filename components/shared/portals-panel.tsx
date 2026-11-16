@@ -10,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { LinkedInData } from "@/components/shared/linkedin-data";
 import { HelperSetup, requestPortalApply } from "@/components/shared/helper-setup";
 import type { ApplyRunView } from "@/components/shared/portal-apply";
+import { SiteAccountsPanel } from "@/components/shared/site-accounts-panel";
 import { PortalApplyPanel } from "@/components/shared/portal-apply-panel";
 import { PORTAL_CATALOG, type PortalDef, type PortalRegion } from "@/lib/portals/catalog";
 
@@ -253,6 +254,8 @@ export function PortalsPanel({ candidateId }: { candidateId?: string }) {
           })}
         </div>
       )}
+
+      <SiteAccountsPanel key={`sa-${candidateId ?? "self"}`} candidateId={candidateId} />
 
       {/* Extension status stays one quiet line; the detail below is only for the portal that was selected. */}
       {connectedRunners.length > 0 && <HelperSetup onStatus={setExt} compact />}

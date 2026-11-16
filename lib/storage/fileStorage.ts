@@ -20,6 +20,7 @@ const STORAGE_ROOT = path.join(process.cwd(), "storage", "generated");
 const CONTENT_TYPES: Record<string, string> = {
   pdf: "application/pdf",
   png: "image/png",
+  jpg: "image/jpeg",
   txt: "text/plain",
 };
 

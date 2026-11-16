@@ -770,15 +770,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Daily apply limit</label>
-              <Input
-                type="number"
-                value={profile.dailyApplyLimit}
-                onChange={(e) => setProfile((p) => ({ ...p, dailyApplyLimit: Number(e.target.value) }))}
-              />
-            </div>
+          <div className="grid grid-cols-1 gap-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">Mode</label>
               <select

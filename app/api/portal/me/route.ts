@@ -9,6 +9,15 @@ const EDITABLE_FIELDS = [
   "phone",
   "location",
   "expectedSalary",
+  "currentSalary",
+  "servingNoticePeriod",
+  "lastWorkingDay",
+  "reasonForChange",
+  "willingToTravel",
+  "dateOfBirth",
+  "gender",
+  "nationality",
+  "maritalStatus",
   "currency",
   "noticePeriod",
   "preferredRoles",
@@ -16,6 +25,7 @@ const EDITABLE_FIELDS = [
   "workAuthorization",
   "requiresSponsorship",
   "willingToRelocate",
+  "remotePreference",
   "address",
   "linkedinUrl",
   "portfolioUrl",
@@ -49,6 +59,17 @@ export const PATCH = withAuth(async (req: NextRequest, { user }) => {
   for (const field of EDITABLE_FIELDS) {
     if (field in body) update[field] = body[field];
   }
+
+  // The address is merged field by field (two forms edit it), and the one-line "location" every search and form uses is
+  // always derived from it, so the city shown in the profile is the city the automation uses.
+  const current = await Candidate.findById(user.candidateId).select("address location");
+  if (!current) return NextResponse.json({ error: "Candidate profile not found" }, { status: 404 });
+  if (update.address && typeof update.address === "object") {
+    const merged = { ...JSON.parse(JSON.stringify(current.address ?? {})), ...(update.address as Record<string, string>) };
+    update.address = merged;
+  }
+  const addr = (update.address as { city?: string; state?: string; country?: string } | undefined) ?? current.address;
+  if (addr?.city?.trim()) update.location = [addr.city, addr.state, addr.country].map((p) => p?.trim()).filter(Boolean).join(", ");
 
   const candidate = await Candidate.findByIdAndUpdate(user.candidateId, { $set: update }, { new: true });
   if (!candidate) return NextResponse.json({ error: "Candidate profile not found" }, { status: 404 });

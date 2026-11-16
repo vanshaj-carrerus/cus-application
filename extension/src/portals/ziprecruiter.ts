@@ -1,7 +1,8 @@
 import type { AssistCandidate } from "../../../lib/automation/formEngine";
 import { isZipRecruiterHost, MAX_JOBS_PER_SEARCH, type ApplyOutcome, type JobCard } from "../linkedin-shared";
-import { clean, clearChallenge, deepAll, press, say, sleep, visible, waitFor, type Send } from "../linkedin-apply";
-import { driveTask, waitForPerson } from "../external-apply";
+import { emailApplyIfAsked } from "../email-apply";
+import { clean, clearChallenge, deepAll, runContext, press, resumeFitSkip, waitHumanPace, signedOutHeader, say, sleep, visible, waitFor, type Send } from "../linkedin-apply";
+import { driveTask, signInWithAI, signInWithEmailCode, waitForPerson } from "../external-apply";
 
 /**
  * ZIPRECRUITER. Everything here is about ZipRecruiter's own pages only (see PLAYBOOKS.md for the steps and what it does and
@@ -21,15 +22,18 @@ type Task = { kind: "search" | "job" | "external"; seq: number; job?: JobCard; c
 /* ── signing in ───────────────────────────────────────────────────────── */
 
 function needsSignIn(): boolean {
+  if (signedOutHeader()) return true;
   if (/\/(authn|login|signin|sign-in|candidate\/login)/i.test(location.pathname)) return true;
   return deepAll<HTMLInputElement>('input[type="password"]').some(visible);
 }
 
 async function ensureSignedIn(send: Send): Promise<boolean> {
   if (!needsSignIn()) return true;
-  const ok = await waitForPerson(send, "ZipRecruiter needs the candidate to sign in. Sign in in this window and the run continues.", () => !needsSignIn());
-  await sleep(1_500);
-  return ok;
+  // Google first, then the candidate's email: the site sends a code, it is read from the candidate's Gmail and entered. No waiting for a person.
+  if (await signInWithEmailCode(send, "ZipRecruiter", () => !needsSignIn(), false)) return true;
+  if (await signInWithAI(send, "ZipRecruiter", () => !needsSignIn())) return true;
+  await send({ type: "liApplyProgress", state: "RUNNING", message: "ZipRecruiter could not be signed in automatically (Google and the emailed code were both tried)." });
+  return false;
 }
 
 /* ── search results ───────────────────────────────────────────────────── */
@@ -268,6 +272,8 @@ async function applyOnZipRecruiter(job: JobCard, candidate: AssistCandidate | un
     if (needsSignIn() && !(await ensureSignedIn(send))) return fail("ZipRecruiter was not signed in");
     if (alreadyApplied()) return { outcome: "SKIPPED", reason: "Already applied" };
     if (jobClosed()) return { outcome: "SKIPPED", reason: "The job is closed" };
+    const mailed = await emailApplyIfAsked(send, job);
+    if (mailed) return mailed;
     return { outcome: "SKIPPED", reason: `No Apply button on this job ${describePage()}` };
   }
   return handOver(job, candidate, button, send);
@@ -304,6 +310,7 @@ export async function runZipRecruiterApplyIfAsked(send: Send) {
   if (window !== window.top || !isZipRecruiterHost(location.hostname)) return;
   const task = await send<Task | null>({ type: "liApplyTask" });
   if (!task?.kind) return;
+  if (task.candidate) runContext.candidate = task.candidate;
 
   if (task.kind === "external") {
     if (!task.own) return void (await leaveZipRecruiter(task, send));
@@ -331,13 +338,13 @@ export async function runZipRecruiterApplyIfAsked(send: Send) {
   try {
     if (!(await clearChallenge(send))) throw new Error("Verification was not completed in time");
     if (task.kind === "search") {
+      // Nothing is searched or applied until ZipRecruiter shows the candidate as signed in.
+      if (!(await ensureSignedIn(send))) throw new Error("ZipRecruiter was not signed in, so the run was stopped");
       await send({ type: "liApplyResult", seq: task.seq, kind: "search", jobs: await readSearchResults(send) });
     } else if (task.job) {
-      for (let left = Math.round((task.delayMs ?? 0) / 1000); left > 0; left--) {
-        await say(send, `next application in ${left}s: ${task.job.title}`, true);
-        await sleep(1_000);
-      }
-      const r = await applyOnZipRecruiter(task.job, task.candidate, send);
+      await waitHumanPace(send, task.job.title, task.delayMs ?? 0);
+      const mismatch = await resumeFitSkip(task.job, send);
+      const r = mismatch ? { outcome: "SKIPPED" as const, reason: mismatch } : await applyOnZipRecruiter(task.job, task.candidate, send);
       if (r.outcome !== "EXTERNAL") await send({ type: "liApplyResult", seq: task.seq, kind: "job", ...r });
     }
   } catch (err) {

@@ -146,7 +146,8 @@ followed by a short questions panel) or "Apply on company site" (the employer's 
 1. Start: a window on the search for each profile title + location (city part only). The date filter is `jobAge` (7, 15, 30 days, any).
 2. Search page: read the cards (`.srp-jobtuple-wrapper`, `data-job-id`, `a.title`, `a.comp-name`, `.locWdth`). "No results" is answered
    at once (so the run loosens the search); cards that cannot be read stop the run with a message instead of changing filters.
-3. Sign in: if the login page shows, the run waits for the candidate (10 minutes).
+3. Sign in: if the login page shows, the run tries Google first, then the candidate's email (Naukri sends a code, read from their Gmail
+   and entered). If both fail the run stops with a message.
 4. Job page: press "Apply" (`#apply-button`) if present, else "Apply on company site" (`#company-site-button`). Own apply: the page
    saying "successfully applied" / the button turning into "Applied" is a success; a questions panel is handed to the shared form
    driver. Company site: the address its script opens is opened by the extension in another tab, and the shared driver does the form.

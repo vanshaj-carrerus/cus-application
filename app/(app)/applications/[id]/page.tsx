@@ -238,8 +238,13 @@ export default function ApplicationDetailPage({ params }: { params: Promise<{ id
                     Attempt #{attempt.attemptNumber} · {attempt.board} · {new Date(attempt.startedAt).toLocaleString()}
                   </span>
                 </div>
-                <div className="flex flex-col gap-1.5">
-                  {attempt.steps.map((step, i) => (
+                {attempt.steps.length > 50 && (
+                  <p className="mb-1 text-xs text-slate-400">
+                    Showing last 50 of {attempt.steps.length} steps
+                  </p>
+                )}
+                <div className="flex max-h-[500px] flex-col gap-1.5 overflow-y-auto pr-1">
+                  {attempt.steps.slice(-50).map((step, i) => (
                     <div key={i} className="flex items-start gap-2 text-xs text-slate-600">
                       <Badge variant={ATTEMPT_STEP_VARIANT[step.status] ?? "secondary"} className="shrink-0">
                         {step.step}

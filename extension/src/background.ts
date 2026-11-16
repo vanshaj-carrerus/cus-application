@@ -5,7 +5,7 @@
  */
 
 import { LINKEDIN_STEPS } from "./linkedin";
-import { APPLY_PORTALS, PACE_MS, type ApplyPlanData, type ApplyPortal, type JobCard } from "./linkedin-shared";
+import { APPLY_PORTALS, PACE_MS, isPortalHost, type ApplyPlanData, type ApplyPortal, type JobCard } from "./linkedin-shared";
 import { jobUrl, searchUrl } from "./portals/urls";
 
 interface Config {
@@ -202,6 +202,8 @@ interface LinkedInApply {
   foundAny: boolean;
   /** "external": the job's Apply button led to the company's own site; its tabs do the work until they report. */
   stage: "search" | "job" | "external";
+  /** Jobs found by searches that came up short; kept while a wider search adds to them. */
+  pool?: JobCard[];
   queue: JobCard[];
   qi: number;
   applied: number;
@@ -209,6 +211,17 @@ interface LinkedInApply {
   seq: number;
   /** Wait before the content script starts the job that was just opened. */
   delayMs: number;
+  /** How the last job ended, and the application count at the last break (for the human pace). */
+  lastOutcome?: string;
+  breakAt?: number;
+  /** For the supervisor: when the run began, when it last sent an application, when its current pause ends, and what reviews changed. */
+  startedAt?: number;
+  lastAppliedAt?: number;
+  paceUntil?: number;
+  lastReviewAt?: number;
+  reviewLevel?: number;
+  skipped?: number;
+  failed?: number;
   /** Tabs opened by the job's Apply button (the company's site and anything it opens). */
   extTabs: number[];
 }
@@ -255,7 +268,7 @@ async function startLinkedInApply(config: Config, candidateId: string | undefine
   const retry = plan.retryJobs ?? [];
   const first = (await getRuns()).length === 0;
   // A window of its own per run: a tab hidden behind others is slowed down by the browser, a window is not.
-  const win = await chrome.windows.create({ url: retry.length ? jobUrl(portal, retry[0]) : searchUrl(portal, plan.searches[0]), focused: first });
+  const win = await chrome.windows.create({ url: retry.length ? jobUrl(portal, retry[0]) : searchUrl(portal, { ...plan.searches[0], remoteOnly: plan.remoteOnly, experience: plan.candidate.yearsOfExperience }), focused: first });
   const tabId = win?.tabs?.[0]?.id;
   if (tabId === undefined) return { ok: false, error: "Could not open LinkedIn" };
 
@@ -276,6 +289,8 @@ async function startLinkedInApply(config: Config, candidateId: string | undefine
     applied: 0,
     seen: retry.map((j) => j.id),
     seq: 1,
+    startedAt: Date.now(),
+    paceUntil: Date.now() + PACE_MS.first * 2,
     delayMs: PACE_MS.first,
     extTabs: [],
   };
@@ -290,7 +305,44 @@ async function closeExtTabs(run: LinkedInApply) {
   run.extTabs = [];
 }
 
+/**
+ * "Already checked" and "already emailed" marks. Unlike the step list these are kept (in the extension's own storage, which survives
+ * closed tabs and restarts) so a job that was checked or emailed is recognised when it comes up again. Each mark is forgotten after 30 days.
+ */
+const MARKS_KEY = "cusMarks";
+const MARK_TTL_MS = 30 * 24 * 60 * 60_000;
+const MARKS_MAX = 5_000;
+type Marks = Record<string, { v: string; t: number }>;
+
+async function loadMarks(): Promise<Marks> {
+  const stored = ((await chrome.storage.local.get(MARKS_KEY))[MARKS_KEY] ?? {}) as Marks;
+  const fresh = Object.fromEntries(Object.entries(stored).filter(([, m]) => typeof m?.t === "number" && Date.now() - m.t < MARK_TTL_MS));
+  if (Object.keys(fresh).length !== Object.keys(stored).length) await chrome.storage.local.set({ [MARKS_KEY]: fresh });
+  return fresh;
+}
+
+async function handleMark(message: Record<string, unknown>): Promise<{ value: string | null }> {
+  const key = String(message.key ?? "");
+  if (!key) return { value: null };
+  const marks = await loadMarks();
+  if (message.op === "get") return { value: marks[key]?.v ?? null };
+  if (message.op === "set") {
+    marks[key] = { v: String(message.value ?? "").slice(0, 200), t: Date.now() };
+    // A cap, so the store can never grow without end: the oldest marks go first.
+    const entries = Object.entries(marks);
+    const kept = entries.length > MARKS_MAX ? Object.fromEntries(entries.sort((a, b) => b[1].t - a[1].t).slice(0, MARKS_MAX)) : marks;
+    await chrome.storage.local.set({ [MARKS_KEY]: kept });
+  } else if (message.op === "remove") {
+    delete marks[key];
+    await chrome.storage.local.set({ [MARKS_KEY]: marks });
+  }
+  return { value: null };
+}
+void loadMarks().catch(() => undefined); // old marks are dropped each time the worker starts, too
+
 async function endLinkedInApply(config: Config, run: LinkedInApply, state: "DONE" | "STOPPED" | "FAILED", message: string) {
+  // The run is over: every tab it used is told to erase what it kept (the step list and the rest). Closed tabs lose it by closing.
+  for (const id of [run.tabId, ...run.extTabs]) await chrome.tabs.sendMessage(id, { type: "cusRunEnded", state }).catch(() => undefined);
   await dropRun(run);
   if ((await getRuns()).length === 0) await chrome.alarms.clear(WATCHDOG);
   await applyPost(config, run, { action: "finish", state, message }).catch(() => undefined);
@@ -300,7 +352,9 @@ async function endLinkedInApply(config: Config, run: LinkedInApply, state: "DONE
 }
 
 /** Moves on to the next job, the next search, or the end. */
-const FALLBACK_PAUSE_MS = 8_000;
+const FALLBACK_PAUSE_MS = 15_000;
+/** A search with fewer new jobs than this is widened (older jobs first, a month at most) before the run starts applying. */
+const MIN_NEW_JOBS = 3;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const DATE_STEPS = ["recent", "older", "much older", "any date"];
 
@@ -310,6 +364,82 @@ function noJobsMessage(run: LinkedInApply): string {
   const uniq = (list: string[]) => [...new Set(list)].filter(Boolean).join(", ");
   const level = Math.max(0, ...parts.map((p) => Number(p[2]) || 0));
   return `No jobs found. Filters tried: titles ${uniq(parts.map((p) => p[0])) || "none"}; locations ${uniq(parts.map((p) => p[1] || "anywhere"))}; posted ${level ? `from recent up to ${DATE_STEPS[Math.min(level, 3)]}` : "recently"}. Change the keywords or locations in the profile and Start again.`;
+}
+
+/** The wait before the next job: uneven by design, shorter after a skipped job, and a few minutes' break after every few applications. */
+function humanDelay(run: LinkedInApply): number {
+  // Naukri's own apply is one click and the site is not as strict about pace as LinkedIn: its waits are shorter.
+  const speed = run.portal === "NAUKRI" ? 0.4 : 1;
+  const jitter = (base: number) => Math.round(base * speed * (0.7 + Math.random() * 0.8));
+  if (run.applied === 0 && run.qi === 0 && !run.lastOutcome) return jitter(PACE_MS.first);
+  if (run.applied > 0 && run.applied % PACE_MS.breakEvery === 0 && run.breakAt !== run.applied) {
+    run.breakAt = run.applied;
+    return Math.round((PACE_MS.breakMin + Math.random() * (PACE_MS.breakMax - PACE_MS.breakMin)) * (speed < 1 ? 0.5 : 1));
+  }
+  return jitter(run.lastOutcome === "SKIPPED" ? PACE_MS.afterSkip : PACE_MS.gap);
+}
+
+/** Starts the search at `index` of the run's search list: the tab goes there and the job in hand (if any) is dropped. */
+async function beginSearchAt(config: Config, run: LinkedInApply, index: number, message: string) {
+  run.seq += 1; // results of the job or search that was in progress are now ignored
+  await closeExtTabs(run);
+  run.searchIdx = index;
+  run.stage = "search";
+  run.queue = [];
+  run.qi = 0;
+  run.pool = undefined;
+  run.active = run.plan.searches[index];
+  run.fallbacks = [...(run.active?.fallbacks ?? [])];
+  run.paceUntil = Date.now() + PACE_MS.first * 2;
+  await saveRun(run);
+  await applyPost(config, run, { action: "progress", state: "RUNNING", message }).catch(() => undefined);
+  await chrome.tabs.update(run.tabId, { url: searchUrl(run.portal, { ...run.plan.searches[index], remoteOnly: run.plan.remoteOnly, experience: run.plan.candidate.yearsOfExperience }) });
+}
+
+/** No application for this long (deliberate pauses not counted) means the run needs a different search. */
+const STALL_REVIEW_MS = 3 * 60_000;
+const MAX_REVIEW_CHANGES = 6;
+
+/**
+ * The run's supervisor. Called every 50 steps with what the run has been doing. While applications are going through nothing is done (and
+ * nothing is asked of the AI). When none has gone through for three minutes the AI reads the steps, says why, and picks a change to the
+ * search: older jobs, another of the candidate's job titles, or new titles worked out from the resume (also saved on the candidate's profile).
+ */
+async function superviseRun(config: Config, run: LinkedInApply, steps: string[]): Promise<{ note: string }> {
+  const now = Date.now();
+  const since = Math.max(run.lastAppliedAt ?? 0, run.startedAt ?? now, run.paceUntil ?? 0);
+  const idleMs = now - since;
+  const done = `${run.applied} applied, ${run.skipped ?? 0} skipped, ${run.failed ?? 0} not finished`;
+  if (idleMs < STALL_REVIEW_MS) return { note: `going well (${done}${run.lastAppliedAt ? `, last application ${Math.round((now - run.lastAppliedAt) / 60_000)} min ago` : ""})` };
+  if (now - (run.lastReviewAt ?? 0) < 90_000) return { note: `no applications for ${Math.round(idleMs / 60_000)} min, already reviewed a moment ago` };
+  // A long application on an employer's site is not a stall.
+  if (run.stage === "external" && idleMs < 8 * 60_000) return { note: `an application on the employer's site is in progress (${done})` };
+  if ((run.reviewLevel ?? 0) >= MAX_REVIEW_CHANGES) return { note: `no applications for ${Math.round(idleMs / 60_000)} min; the search has already been changed ${MAX_REVIEW_CHANGES} times, so it is left as it is (${done})` };
+
+  run.lastReviewAt = now;
+  await saveRun(run);
+  const reply = await applyPost<{ outcome?: { action: string; diagnosis: string; dateLevel?: number; titles?: string[]; searches?: Array<SearchSpec & { fallbacks?: SearchSpec[] }> }; error?: string }>(config, run, {
+    action: "review",
+    input: { steps, stats: { applied: run.applied, skipped: run.skipped ?? 0, failed: run.failed ?? 0, idleSeconds: Math.round(idleMs / 1000) }, current: run.active, tried: run.tried, level: run.reviewLevel ?? 0 },
+  }).catch((err) => ({ error: err instanceof Error ? err.message : "review failed" }) as { outcome?: undefined; error: string });
+  const outcome = reply.outcome;
+  if (!outcome) return { note: `no applications for ${Math.round(idleMs / 60_000)} min; the AI could not be reached (${String(reply.error ?? "").slice(0, 60)})` };
+
+  const searches: Array<SearchSpec & { fallbacks?: SearchSpec[] }> = [...(outcome.searches ?? [])];
+  if (outcome.action === "widen_dates" && run.active && outcome.dateLevel !== undefined) searches.push({ ...run.active, dateLevel: outcome.dateLevel, fallbacks: [] });
+  if (outcome.action === "none" || searches.length === 0) return { note: `${outcome.diagnosis}. Leaving the search as it is` };
+
+  // The new searches go next in the run's list; the run moves to the first of them now.
+  run.plan.searches.splice(run.searchIdx + 1, 0, ...searches);
+  run.reviewLevel = (run.reviewLevel ?? 0) + 1;
+  const what =
+    outcome.action === "widen_dates"
+      ? `looking further back (${outcome.dateLevel === 1 ? "two weeks" : "a month"})`
+      : outcome.action === "other_role"
+        ? `trying other job titles from the profile: ${(outcome.titles ?? []).join(", ")}`
+        : `new job titles worked out from the resume (also added to the candidate's profile): ${(outcome.titles ?? []).join(", ")}`;
+  await beginSearchAt(config, run, run.searchIdx + 1, `No applications for ${Math.round(idleMs / 60_000)} minutes: ${outcome.diagnosis} Now ${what}`.slice(0, 280));
+  return { note: `${outcome.diagnosis}. Now ${what}` };
 }
 
 async function advanceLinkedInApply(config: Config, run: LinkedInApply) {
@@ -327,7 +457,8 @@ async function advanceLinkedInApply(config: Config, run: LinkedInApply) {
 
   if (run.qi < run.queue.length) {
     run.stage = "job";
-    run.delayMs = run.qi === 0 ? PACE_MS.first : PACE_MS.gap;
+    run.delayMs = humanDelay(run);
+    run.paceUntil = Date.now() + run.delayMs + 15_000; // the deliberate wait is not a stall
     await saveRun(run);
     await applyPost(config, run, { action: "progress", state: "RUNNING", message: `Applying (${run.applied} sent so far): ${run.queue[run.qi].title}` }).catch(() => undefined);
     await chrome.tabs.update(run.tabId, { url: jobUrl(run.portal, run.queue[run.qi]) });
@@ -344,20 +475,42 @@ async function advanceLinkedInApply(config: Config, run: LinkedInApply) {
   run.active = run.plan.searches[run.searchIdx];
   run.fallbacks = [...(run.active?.fallbacks ?? [])];
   await saveRun(run);
-  await chrome.tabs.update(run.tabId, { url: searchUrl(run.portal, run.plan.searches[run.searchIdx]) });
+  await chrome.tabs.update(run.tabId, { url: searchUrl(run.portal, { ...run.plan.searches[run.searchIdx], remoteOnly: run.plan.remoteOnly, experience: run.plan.candidate.yearsOfExperience }) });
 }
 
 /** Records how the current job ended, then goes on to the next one (or stops, if asked to, at the run's target, or at today's cap). */
-async function completeJob(config: Config, run: LinkedInApply, outcome: string, reason?: string, company?: string, pageUrl?: string) {
+/**
+ * A picture of what the tab shows right after an application went through (the site's "application received" page), as
+ * base64 JPEG. Capturing needs the tab to be the visible one in its window. Proof is nice to have: any failure returns nothing
+ * and the application still counts.
+ */
+async function captureProof(tabId: number): Promise<string | undefined> {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    await chrome.tabs.update(tabId, { active: true });
+    await sleep(900); // let the page paint after coming to the front
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 60 });
+    return dataUrl.replace(/^data:image\/jpeg;base64,/, "");
+  } catch {
+    return undefined;
+  }
+}
+
+async function completeJob(config: Config, run: LinkedInApply, outcome: string, reason?: string, company?: string, pageUrl?: string, screenshot?: string) {
   const job = { ...run.queue[run.qi], company: company || run.queue[run.qi].company };
   let verdict = { stop: false, remaining: 1 };
   try {
-    verdict = await applyPost<{ stop: boolean; remaining: number }>(config, run, { action: "result", job, outcome, reason, pageUrl });
+    verdict = await applyPost<{ stop: boolean; remaining: number }>(config, run, { action: "result", job, outcome, reason, pageUrl, screenshot });
   } catch (err) {
     await endLinkedInApply(config, run, "FAILED", err instanceof Error ? err.message : "Could not record the result");
     return;
   }
-  if (outcome === "APPLIED") run.applied += 1;
+  if (outcome === "APPLIED") {
+    run.applied += 1;
+    run.lastAppliedAt = Date.now();
+  } else if (outcome === "SKIPPED") run.skipped = (run.skipped ?? 0) + 1;
+  else run.failed = (run.failed ?? 0) + 1;
+  run.lastOutcome = outcome;
   if (verdict.stop) return endLinkedInApply(config, run, "STOPPED", `Stopped. ${run.applied} application(s) sent.`);
   if (verdict.remaining <= 0) return endLinkedInApply(config, run, "DONE", `Today's limit reached. ${run.applied} application(s) sent.`);
   if (run.applied >= (run.plan.runTarget ?? 10)) return endLinkedInApply(config, run, "DONE", `Finished: ${run.applied} application(s) sent.`);
@@ -382,10 +535,84 @@ async function handleLinkedInApply(message: Record<string, unknown>, sender: chr
   switch (message.type) {
     case "liApplyTask":
       // `own`: the run's own job tab (it waits); any other tab was opened by the Apply button and has to carry on.
+      // Google's account chooser (a window "Continue with Google" opened, or this tab sent there): the chooser script picks the candidate's account.
+      // Whatever the run is doing is left as it is; the page returns to the portal when Google is done.
+      const hereHost = (() => {
+        try {
+          return new URL(sender.tab?.url ?? "").hostname;
+        } catch {
+          return "";
+        }
+      })();
+      if (hereHost === "accounts.google.com" && run.stage !== "external") {
+        return { kind: "external", seq: run.seq, job: run.queue[run.qi] ?? { id: "sign-in", title: "Sign in" }, candidate: run.plan.candidate, own: false, desiredTitle: desiredTitleOf(run) };
+      }
+      // The run's own tab was taken off the portal onto an employer's site (a link the AI or the page followed in this tab): that page is the application now.
+      if (run.stage === "job" && tabId === run.tabId && sender.tab?.url && /^https?:/i.test(sender.tab.url) && !isPortalHost(new URL(sender.tab.url).hostname)) {
+        run.stage = "external";
+        run.seq += 1;
+        await saveRun(run);
+        return { kind: "external", seq: run.seq, job: run.queue[run.qi], candidate: run.plan.candidate, own: false, desiredTitle: desiredTitleOf(run) };
+      }
       if (run.stage === "external") return { kind: "external", seq: run.seq, job: run.queue[run.qi], candidate: run.plan.candidate, own: tabId === run.tabId, desiredTitle: desiredTitleOf(run) };
       if (tabId !== run.tabId) return null;
-      if (run.stage === "search") return { kind: "search", seq: run.seq };
+      if (run.stage === "search") return { kind: "search", seq: run.seq, search: run.active ?? run.plan.searches[Math.max(run.searchIdx, 0)] ?? run.plan.searches[0], remoteOnly: !!run.plan.remoteOnly, candidate: run.plan.candidate };
       return { kind: "job", seq: run.seq, job: run.queue[run.qi], candidate: run.plan.candidate, delayMs: run.delayMs, desiredTitle: desiredTitleOf(run) };
+
+    case "liGetCode": {
+      // A site sent the candidate a sign-in code or link. It is read from the candidate's own Gmail, already signed in in this browser.
+      const win = await chrome.tabs.get(tabId).then((t) => t.windowId).catch(() => undefined);
+      const mail = await chrome.tabs.create({ url: "https://mail.google.com/mail/u/0/#inbox", active: false, windowId: win });
+      try {
+        for (let i = 0; i < 20 && mail.id !== undefined; i++) {
+          await new Promise((r) => setTimeout(r, 1_500));
+          const reply = await chrome.tabs.sendMessage(mail.id, { type: "gmailReadCode", email: message.email, host: message.host, sinceMs: message.sinceMs }).catch(() => undefined);
+          if (reply) return reply;
+        }
+        return { error: "Gmail did not open (is the candidate signed in to Gmail in this browser?)" };
+      } finally {
+        if (mail.id !== undefined) await chrome.tabs.remove(mail.id).catch(() => undefined);
+      }
+    }
+
+    case "liReview":
+      return superviseRun(config, run, Array.isArray(message.steps) ? (message.steps as unknown[]).map((s) => String(s).slice(0, 200)).slice(-50) : []);
+
+    case "liSendEmail": {
+      // An application that is sent by email: Gmail's compose window is opened in a tab (for the candidate's own account, whichever of the
+      // browser's signed-in accounts that is), filled in, the resume attached and sent by gmail-sender.ts. Nothing is sent from another account.
+      const win = await chrome.tabs.get(tabId).then((t) => t.windowId).catch(() => undefined);
+      const wanted = String(run.plan.candidate.email ?? "").trim().toLowerCase();
+      if (!wanted) return { ok: false, error: "The candidate has no email address on file" };
+      const enc = encodeURIComponent;
+      let last = "Gmail did not open (is the candidate signed in to Gmail in this browser?)";
+      for (let account = 0; account < 4; account++) {
+        const url = `https://mail.google.com/mail/u/${account}/?view=cm&fs=1&tf=1&to=${enc(String(message.to))}&su=${enc(String(message.subject))}&body=${enc(String(message.body))}`;
+        const mail = await chrome.tabs.create({ url, active: true, windowId: win });
+        let reply: { ok?: boolean; maybeSent?: boolean; wrongAccount?: boolean; error?: string } | undefined;
+        try {
+          for (let i = 0; i < (account === 0 ? 40 : 20) && mail.id !== undefined; i++) {
+            await sleep(1_500);
+            const here = await chrome.tabs.get(mail.id).catch(() => null);
+            // Not Gmail's compose page (a sign-in or account chooser page): this account number is not signed in.
+            if (here?.url && !/^https:\/\/mail\.google\.com\/mail\//.test(here.url) && i > 2) break;
+            reply = await chrome.tabs.sendMessage(mail.id, { type: "gmailSendMail", candidateEmail: wanted, to: message.to, subject: message.subject, body: message.body, resume: message.resume }).catch(() => undefined);
+            if (reply) break;
+          }
+          if (!reply) continue;
+          if (reply.wrongAccount) {
+            last = reply.error ?? last;
+            continue;
+          }
+          if (reply.ok) await sleep(2_500); // let Gmail finish handing the message over before the tab goes
+          return reply;
+        } finally {
+          if (mail.id !== undefined) await chrome.tabs.remove(mail.id).catch(() => undefined);
+          await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
+        }
+      }
+      return { ok: false, error: last.includes("not the candidate") ? `${last}. Sign in to the candidate's Gmail in this browser.` : last };
+    }
 
     case "liApplyProgress":
       await chrome.storage.session.set({ [pausedKey(run.id)]: message.state === "PAUSED" });
@@ -436,32 +663,38 @@ async function handleLinkedInApply(message: Record<string, unknown>, sender: chr
       if (message.kind === "search") {
         const exclude = run.plan.excludeKeywords.map((k) => k.toLowerCase()).filter(Boolean);
         const done = new Set([...run.plan.appliedIds, ...run.seen]);
-        const jobs = (Array.isArray(message.jobs) ? (message.jobs as JobCard[]) : []).filter((j) => !done.has(j.id) && !exclude.some((k) => j.title.toLowerCase().includes(k)));
+        const fresh = (Array.isArray(message.jobs) ? (message.jobs as JobCard[]) : []).filter((j) => !done.has(j.id) && !exclude.some((k) => j.title.toLowerCase().includes(k)));
+        // Jobs from earlier, shorter searches of this round stay in the pool while a wider search adds more.
+        const jobs = [...(run.pool ?? []), ...fresh].filter((j, i, all) => all.findIndex((o) => o.id === j.id) === i);
         // The long applications (on the company's own site) come first; Easy Apply ones after.
         jobs.sort((a, b) => Number(!!a.easy) - Number(!!b.easy));
         run.tried.push(`${run.active?.keywords ?? ""}|${run.active?.location ?? ""}|${run.active?.dateLevel ?? 0}`);
         if (Array.isArray(message.jobs) && message.jobs.length > 0) run.foundAny = true;
         // Nothing new here: loosen the search (city, then other titles, then the date filter, never a part marked "must") and read again.
-        let next = jobs.length === 0 ? run.fallbacks.shift() : undefined;
+        // Too few new jobs (not only none) is reason to widen: the next step is older jobs, then other places and titles.
+        let next = jobs.length < MIN_NEW_JOBS ? run.fallbacks.shift() : undefined;
         // A step that lands on the very same page (a portal with fewer date choices) is skipped.
-        while (next && run.active && searchUrl(run.portal, next) === searchUrl(run.portal, run.active)) next = run.fallbacks.shift();
+        while (next && run.active && searchUrl(run.portal, { ...next, remoteOnly: run.plan.remoteOnly, experience: run.plan.candidate.yearsOfExperience }) === searchUrl(run.portal, { ...run.active, remoteOnly: run.plan.remoteOnly, experience: run.plan.candidate.yearsOfExperience })) next = run.fallbacks.shift();
         if (next) {
           run.active = next;
+          run.pool = jobs;
           run.seq += 1;
           await saveRun(run);
           await applyPost(config, run, { action: "progress", state: "RUNNING", message: `Nothing found, trying "${next.keywords}"${next.location ? ` in ${next.location}` : " anywhere"}${next.dateLevel ? ", older jobs" : ""}` }).catch(() => undefined);
           await sleep(FALLBACK_PAUSE_MS); // not too fast: a pause so the portal is not hit with searches one after another
-          await chrome.tabs.update(run.tabId, { url: searchUrl(run.portal, next) });
+          await chrome.tabs.update(run.tabId, { url: searchUrl(run.portal, { ...next, remoteOnly: run.plan.remoteOnly, experience: run.plan.candidate.yearsOfExperience }) });
           return { ok: true };
         }
         run.seen.push(...jobs.map((j) => j.id));
+        run.pool = undefined;
         run.queue = jobs;
         run.qi = 0;
         await advanceLinkedInApply(config, run);
         return { ok: true };
       }
 
-      await completeJob(config, run, String(message.outcome), typeof message.reason === "string" ? message.reason : undefined, typeof message.company === "string" ? message.company : undefined, typeof message.pageUrl === "string" ? message.pageUrl : undefined);
+      const proof = message.outcome === "APPLIED" ? await captureProof(tabId) : undefined;
+      await completeJob(config, run, String(message.outcome), typeof message.reason === "string" ? message.reason : undefined, typeof message.company === "string" ? message.company : undefined, typeof message.pageUrl === "string" ? message.pageUrl : undefined, proof);
       return { ok: true };
     }
   }
@@ -529,6 +762,16 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     case "liResult":
       return config ? handleLinkedIn(message, sender, config) : null;
 
+    case "liMark":
+      return handleMark(message);
+
+    case "liApplyActive":
+      // Is this tab part of a run that is going? (A page that is not has nothing to keep from an earlier run.)
+      return { active: sender.tab?.id !== undefined && !!(await runForTab(sender.tab.id, sender.tab.openerTabId)) };
+
+    case "liGetCode":
+    case "liReview":
+    case "liSendEmail":
     case "liApplyTask":
     case "liApplyResult":
     case "liApplyProgress":

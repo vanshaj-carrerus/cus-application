@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CUS Assist",
-  "version": "1.11.0",
+  "version": "1.32.0",
   "description": "Helps your recruiting team fill in job applications. You do the clicking and submitting; CUS Assist fills in the forms.",
   "permissions": [
     "storage",
@@ -40,7 +40,8 @@
         "https://*.ziprecruiter.com/*",
         "https://*.ziprecruiter.co.uk/*",
         "https://*.ziprecruiter.ca/*",
-        "https://*.naukri.com/*"
+        "https://*.naukri.com/*",
+        "https://*.linkedin.com/*"
       ],
       "js": [
         "main-world.js"

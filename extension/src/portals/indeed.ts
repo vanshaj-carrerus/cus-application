@@ -1,7 +1,8 @@
 import type { AssistCandidate } from "../../../lib/automation/formEngine";
 import { isIndeedHost, isPortalHost, MAX_JOBS_PER_SEARCH, type ApplyOutcome, type JobCard } from "../linkedin-shared";
-import { clean, clearChallenge, deepAll, press, say, sleep, visible, waitFor, type Send } from "../linkedin-apply";
-import { driveTask, waitForPerson } from "../external-apply";
+import { emailApplyIfAsked } from "../email-apply";
+import { clean, clearChallenge, deepAll, runContext, press, resumeFitSkip, waitHumanPace, signedOutHeader, say, sleep, visible, waitFor, type Send } from "../linkedin-apply";
+import { driveTask, signInWithAI, signInWithEmailCode, waitForPerson } from "../external-apply";
 
 /**
  * INDEED. Everything here is about Indeed's own pages only (see PLAYBOOKS.md for the steps and what Indeed does and does
@@ -20,6 +21,7 @@ import { driveTask, waitForPerson } from "../external-apply";
 /* ── signing in ───────────────────────────────────────────────────────── */
 
 function needsSignIn(): boolean {
+  if (signedOutHeader()) return true;
   if (/^secure\./i.test(location.hostname) || /\/(auth|account\/login|login)(\/|$|\?)/i.test(location.pathname)) return true;
   return deepAll<HTMLInputElement>('input[type="password"]').some(visible);
 }
@@ -27,9 +29,11 @@ function needsSignIn(): boolean {
 /** False if the candidate never signed in. */
 async function ensureSignedIn(send: Send): Promise<boolean> {
   if (!needsSignIn()) return true;
-  const ok = await waitForPerson(send, "Indeed needs the candidate to sign in. Sign in in this window and the run continues.", () => !needsSignIn());
-  await sleep(1_500);
-  return ok;
+  // Google first, then the candidate's email: the site sends a code, it is read from the candidate's Gmail and entered. No waiting for a person.
+  if (await signInWithEmailCode(send, "Indeed", () => !needsSignIn(), false)) return true;
+  if (await signInWithAI(send, "Indeed", () => !needsSignIn())) return true;
+  await send({ type: "liApplyProgress", state: "RUNNING", message: "Indeed could not be signed in automatically (Google and the emailed code were both tried)." });
+  return false;
 }
 
 /* ── Indeed's updated terms ───────────────────────────────────────────── */
@@ -176,6 +180,8 @@ async function applyOnIndeed(job: JobCard, send: Send): Promise<Result> {
     if (needsSignIn() && !(await ensureSignedIn(send))) return fail("Indeed was not signed in");
     if (alreadyApplied()) return { outcome: "SKIPPED", reason: "Already applied" };
     if (jobClosed()) return { outcome: "SKIPPED", reason: "The job is closed" };
+    const mailed = await emailApplyIfAsked(send, job);
+    if (mailed) return mailed;
     return { outcome: "SKIPPED", reason: `No Apply button on this job ${describePage()}` };
   }
   return handOver(job, button, send);
@@ -222,6 +228,7 @@ export async function runIndeedApplyIfAsked(send: Send) {
   if (window !== window.top || !isIndeedHost(location.hostname)) return;
   const task = await send<{ kind: "search" | "job" | "external"; seq: number; job?: JobCard; candidate?: AssistCandidate; delayMs?: number; own?: boolean } | null>({ type: "liApplyTask" });
   if (!task?.kind) return;
+  if (task.candidate) runContext.candidate = task.candidate;
 
   if (task.kind === "external") {
     // Indeed's own application form: filled and submitted by the shared form driver.
@@ -255,13 +262,13 @@ export async function runIndeedApplyIfAsked(send: Send) {
   try {
     if (!(await clearChallenge(send))) throw new Error("Verification was not completed in time");
     if (task.kind === "search") {
+      // Nothing is searched or applied until Indeed shows the candidate as signed in.
+      if (!(await ensureSignedIn(send))) throw new Error("Indeed was not signed in, so the run was stopped");
       await send({ type: "liApplyResult", seq: task.seq, kind: "search", jobs: await readSearchResults(send) });
     } else if (task.job) {
-      for (let left = Math.round((task.delayMs ?? 0) / 1000); left > 0; left--) {
-        await say(send, `next application in ${left}s: ${task.job.title}`, true);
-        await sleep(1_000);
-      }
-      const r = await applyOnIndeed(task.job, send);
+      await waitHumanPace(send, task.job.title, task.delayMs ?? 0);
+      const mismatch = await resumeFitSkip(task.job, send);
+      const r = mismatch ? { outcome: "SKIPPED" as const, reason: mismatch } : await applyOnIndeed(task.job, send);
       if (r.outcome !== "EXTERNAL") await send({ type: "liApplyResult", seq: task.seq, kind: "job", ...r });
     }
   } catch (err) {

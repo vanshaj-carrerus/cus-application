@@ -138,7 +138,7 @@ export function HelperSetup({ onStatus, compact = false }: { onStatus?: (s: { in
               {installed && <span className="text-xs text-emerald-700">found in this browser</span>}
             </li>
             <li>
-              <b>2.</b> Unzip it. In Edge or Chrome open <code className="rounded bg-slate-100 px-1">edge://extensions</code> (or <code className="rounded bg-slate-100 px-1">chrome://extensions</code>), turn on <b>Developer mode</b>,
+              <b>2.</b> Unzip it. In Chrome open <code className="rounded bg-slate-100 px-1">chrome://extensions</code>), turn on <b>Developer mode</b>,
               click <b>Load unpacked</b> and pick the unzipped folder. Then reload this page.
             </li>
             <li className="flex flex-wrap items-center gap-2">
