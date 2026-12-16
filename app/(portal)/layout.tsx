@@ -19,6 +19,9 @@ export default async function PortalLayout({ children }: { children: React.React
           <Link href="/portal/apply-queue" className="py-3 hover:text-slate-900">
             Apply Queue
           </Link>
+          <Link href="/portal/agent" className="py-3 hover:text-slate-900">
+            Auto-apply Agent
+          </Link>
           <Link href="/portal/applications" className="py-3 hover:text-slate-900">
             My Applications
           </Link>

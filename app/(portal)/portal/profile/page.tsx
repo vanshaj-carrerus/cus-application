@@ -15,6 +15,7 @@ interface CandidateProfile {
   location?: string;
   address?: { city?: string; state?: string; country?: string };
   expectedSalary?: number;
+  currentSalary?: number;
   currency?: string;
   noticePeriod?: string;
   remotePreference?: "ANY" | "ONSITE" | "HYBRID" | "REMOTE";
@@ -46,6 +47,7 @@ export default function PortalProfilePage() {
     state: "",
     country: "",
     expectedSalary: "",
+    currentSalary: "",
     currency: "",
     noticePeriod: "",
     remotePreference: "ANY",
@@ -71,6 +73,7 @@ export default function PortalProfilePage() {
           state,
           country,
           expectedSalary: c.expectedSalary != null ? String(c.expectedSalary) : "",
+          currentSalary: c.currentSalary != null ? String(c.currentSalary) : "",
           currency: c.currency ?? "",
           noticePeriod: c.noticePeriod ?? "",
           remotePreference: c.remotePreference ?? "ANY",
@@ -95,6 +98,7 @@ export default function PortalProfilePage() {
           phone: form.phone || undefined,
           ...(Object.keys(address).length ? { address } : {}),
           expectedSalary: form.expectedSalary ? Number(form.expectedSalary) : undefined,
+          currentSalary: form.currentSalary ? Number(form.currentSalary) : undefined,
           currency: form.currency || undefined,
           noticePeriod: form.noticePeriod || undefined,
           remotePreference: form.remotePreference,
@@ -157,6 +161,10 @@ export default function PortalProfilePage() {
             <Input placeholder="Country" value={form.country} onChange={set("country")} />
           </div>
           <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className={label}>Current Salary / CTC (per year)</label>
+              <Input type="number" value={form.currentSalary} onChange={set("currentSalary")} />
+            </div>
             <div>
               <label className={label}>Expected Salary</label>
               <Input type="number" value={form.expectedSalary} onChange={set("expectedSalary")} />

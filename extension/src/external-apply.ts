@@ -3,6 +3,7 @@ import { isPortalHost, type JobCard } from "./linkedin-shared";
 import { autoLogin, codeInputs, loginSized, looksLikeLogin } from "./auto-login";
 import { runGoogleChooserIfAsked } from "./google-chooser";
 import { RESCUE_BUDGET_MS, loadAgentState, rescue, saveAgentState } from "./ai-agent";
+import { solveCaptchaOnPage } from "./captcha-solver";
 import { emailApplyTarget, applyByEmail, mailtoAddress } from "./email-apply";
 import { HUMAN_WAIT_MS, pause, runContext, answerBackend, clean, deepAll, getResume, press, resumeFitSkip, say as baseSay, sleep, visible, waitFor, within, type Send } from "./linkedin-apply";
 
@@ -276,7 +277,7 @@ const signature = () => `${location.href}|${fieldCount()}|${clean(document.body?
 const passwordWall = () => deepAll<HTMLInputElement>('input[type="password"]').some(visible);
 const emptyFileInput = () => deepAll<HTMLInputElement>('input[type="file"]').some((i) => !i.disabled && (i.files?.length ?? 0) === 0);
 
-/* A CAPTCHA the visitor has to tick. Nothing here solves or clicks it: a person ticks it, and the run waits CAPTCHA_WAIT_MS for that before it goes to the next job. */
+/* A CAPTCHA tick-box. The solver (captcha-solver.ts, 2Captcha) is tried first; if it cannot, a person ticks it and the run waits CAPTCHA_WAIT_MS before going to the next job. */
 const CAPTCHA_WAIT_MS = 30_000;
 const captchaWidget = () =>
   deepAll<HTMLElement>('iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i], iframe[title*="captcha" i], .g-recaptcha, .h-captcha, .cf-turnstile').some(
@@ -633,6 +634,7 @@ async function drive(task: ExternalTask, send: Send, reportRaw: (outcome: Outcom
     }
 
     // The form is filled. If it has a tick-box CAPTCHA, wait 30 seconds for the candidate to tick it, then submit; else go on to the next job.
+    if (action.kind === "submit" && captchaWidget() && !captchaSolved()) await solveCaptchaOnPage(send, host);
     if (action.kind === "submit" && captchaWidget() && !captchaSolved()) {
       const ticked = await waitForPerson(send, `${host}: the form is filled. Tick "I'm not a robot" within 30 seconds and it is submitted.`, captchaSolved, CAPTCHA_WAIT_MS);
       if (!ticked) return report("NEEDS_HUMAN", `${host}: the CAPTCHA was not ticked within 30 seconds, so the application was left`);

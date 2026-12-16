@@ -22,6 +22,7 @@ interface CandidateDetail {
   location?: string;
   skills: string[];
   expectedSalary?: number;
+  currentSalary?: number;
   currency?: string;
   noticePeriod?: string;
   preferredRoles: string[];
@@ -198,6 +199,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
       location: candidate.location ?? "",
       skills: joinList(candidate.skills),
       expectedSalary: candidate.expectedSalary != null ? String(candidate.expectedSalary) : "",
+      currentSalary: candidate.currentSalary != null ? String(candidate.currentSalary) : "",
       currency: candidate.currency ?? "",
       noticePeriod: candidate.noticePeriod ?? "",
       preferredRoles: joinList(candidate.preferredRoles),
@@ -220,6 +222,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
           location: editForm.location || undefined,
           skills: splitList(editForm.skills),
           expectedSalary: editForm.expectedSalary ? Number(editForm.expectedSalary) : undefined,
+          currentSalary: editForm.currentSalary ? Number(editForm.currentSalary) : undefined,
           currency: editForm.currency || undefined,
           noticePeriod: editForm.noticePeriod || undefined,
           preferredRoles: splitList(editForm.preferredRoles),
@@ -507,6 +510,10 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
               <Input value={editForm.skills} onChange={(e) => setEditForm((f) => ({ ...f, skills: e.target.value }))} />
             </div>
             <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Current Salary / CTC (per year)</label>
+                <Input type="number" value={editForm.currentSalary} onChange={(e) => setEditForm((f) => ({ ...f, currentSalary: e.target.value }))} />
+              </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">Expected Salary</label>
                 <Input type="number" value={editForm.expectedSalary} onChange={(e) => setEditForm((f) => ({ ...f, expectedSalary: e.target.value }))} />

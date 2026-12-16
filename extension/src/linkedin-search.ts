@@ -178,7 +178,7 @@ export function keepInPlace(jobs: JobCard[], spec: LinkedInSearchSpec): JobCard[
   if (!city) return jobs;
   return jobs.filter((j) => {
     const place = norm(j.location ?? "");
-    return !place || place.includes(city) || (!!state && place.includes(state)) || /remote/.test(place);
+    return !place || place.includes(city) || (!!state && place.includes(state)) || /remote/.test(place) || /^india$/.test(place);
   });
 }
 

@@ -5,7 +5,7 @@
  */
 
 import { LINKEDIN_STEPS } from "./linkedin";
-import { APPLY_PORTALS, PACE_MS, isPortalHost, type ApplyPlanData, type ApplyPortal, type JobCard } from "./linkedin-shared";
+import { APPLY_PORTALS, LINKEDIN_PAGE_SIZE, MAX_BOARD_ROWS, MAX_SEARCH_PAGES, PACE_MS, isPortalHost, type ApplyPlanData, type ApplyPortal, type BoardRow, type JobCard } from "./linkedin-shared";
 import { jobUrl, searchUrl } from "./portals/urls";
 
 interface Config {
@@ -224,6 +224,11 @@ interface LinkedInApply {
   failed?: number;
   /** Tabs opened by the job's Apply button (the company's site and anything it opens). */
   extTabs: number[];
+  /** LinkedIn only: the page of search results the run is on (0 is the first), and the shortlist sidebar's rows. */
+  page?: number;
+  board?: BoardRow[];
+  /** LinkedIn: the first results page's address as LinkedIn showed it (carries the place number); later pages are this address with a start offset. */
+  searchHref?: string;
 }
 
 type SearchSpec = { keywords: string; location: string; dateLevel?: number; fallbacks?: SearchSpec[] };
@@ -387,6 +392,7 @@ async function beginSearchAt(config: Config, run: LinkedInApply, index: number, 
   run.stage = "search";
   run.queue = [];
   run.qi = 0;
+  run.page = 0;
   run.pool = undefined;
   run.active = run.plan.searches[index];
   run.fallbacks = [...(run.active?.fallbacks ?? [])];
@@ -420,7 +426,7 @@ async function superviseRun(config: Config, run: LinkedInApply, steps: string[])
   await saveRun(run);
   const reply = await applyPost<{ outcome?: { action: string; diagnosis: string; dateLevel?: number; titles?: string[]; searches?: Array<SearchSpec & { fallbacks?: SearchSpec[] }> }; error?: string }>(config, run, {
     action: "review",
-    input: { steps, stats: { applied: run.applied, skipped: run.skipped ?? 0, failed: run.failed ?? 0, idleSeconds: Math.round(idleMs / 1000) }, current: run.active, tried: run.tried, level: run.reviewLevel ?? 0 },
+    input: { steps, stats: { applied: run.applied, skipped: run.skipped ?? 0, failed: run.failed ?? 0, idleSeconds: Math.round(idleMs / 1000) }, current: run.active, tried: run.tried, level: run.reviewLevel ?? 0, portal: run.portal },
   }).catch((err) => ({ error: err instanceof Error ? err.message : "review failed" }) as { outcome?: undefined; error: string });
   const outcome = reply.outcome;
   if (!outcome) return { note: `no applications for ${Math.round(idleMs / 60_000)} min; the AI could not be reached (${String(reply.error ?? "").slice(0, 60)})` };
@@ -442,6 +448,30 @@ async function superviseRun(config: Config, run: LinkedInApply, steps: string[])
   return { note: `${outcome.diagnosis}. Now ${what}` };
 }
 
+type Verdict = { id: string; apply: boolean; score: number; reason: string };
+
+/**
+ * LinkedIn: sends every card of the results page to the AI, which judges each against the candidate's saved profile. The verdicts become
+ * rows of the shortlist sidebar; the jobs it chose (best score first) are returned as the queue. If the AI cannot be reached every job
+ * is kept, since the full resume check on each job's page still decides before anything is sent.
+ */
+async function shortlistPage(config: Config, run: LinkedInApply, jobs: JobCard[]): Promise<JobCard[]> {
+  if (jobs.length === 0) return [];
+  const cards = jobs.map((j) => ({ id: j.id, title: j.title, company: j.company, location: j.location, card: j.card, easy: j.easy }));
+  const reply = await applyPost<{ verdicts?: Verdict[]; error?: string }>(config, run, { action: "triage", cards }).catch((err) => ({ error: err instanceof Error ? err.message : "triage failed" }) as { verdicts?: undefined; error: string });
+  const verdicts = new Map((reply.verdicts ?? []).map((v) => [v.id, v]));
+  const keep = (j: JobCard) => !reply.verdicts || (verdicts.get(j.id)?.apply ?? true);
+  const rows: BoardRow[] = jobs.map((j) => {
+    const v = verdicts.get(j.id);
+    return { id: j.id, title: j.title, company: j.company, location: j.location, verdict: keep(j) ? "SELECTED" : "REJECTED", score: v?.score, reason: v?.reason ?? (reply.verdicts ? undefined : "The AI could not be reached; kept for the full check"), status: "WAITING" };
+  });
+  const ids = new Set(rows.map((r) => r.id));
+  run.board = [...(run.board ?? []).filter((r) => !ids.has(r.id)), ...rows].slice(-MAX_BOARD_ROWS);
+  const chosen = jobs.filter(keep).sort((a, b) => (verdicts.get(b.id)?.score ?? 0) - (verdicts.get(a.id)?.score ?? 0));
+  await applyPost(config, run, { action: "progress", state: "RUNNING", message: `Shortlisted ${chosen.length} of ${jobs.length} jobs on page ${(run.page ?? 0) + 1}${reply.verdicts ? "" : " (the AI could not be reached, so all were kept)"}` }).catch(() => undefined);
+  return chosen;
+}
+
 async function advanceLinkedInApply(config: Config, run: LinkedInApply) {
   run.seq += 1;
   await closeExtTabs(run);
@@ -452,11 +482,15 @@ async function advanceLinkedInApply(config: Config, run: LinkedInApply) {
   while (run.qi < run.queue.length) {
     const free = await applyPost<{ ok: boolean }>(config, run, { action: "claim", job: run.queue[run.qi] }).then((r) => r.ok).catch(() => true);
     if (free) break;
+    run.seen.push(run.queue[run.qi].id);
     run.qi += 1;
   }
+  // LinkedIn: the shortlist of this page is done (or empty), so the run goes on to the next page of the same search.
+  if (run.portal === "LINKEDIN" && run.searchIdx >= 0 && run.qi >= run.queue.length && (run.page ?? 0) + 1 < MAX_SEARCH_PAGES) return nextSearchPage(config, run);
 
   if (run.qi < run.queue.length) {
     run.stage = "job";
+    markBoard(run, run.queue[run.qi].id, "APPLYING");
     run.delayMs = humanDelay(run);
     run.paceUntil = Date.now() + run.delayMs + 15_000; // the deliberate wait is not a stall
     await saveRun(run);
@@ -472,10 +506,51 @@ async function advanceLinkedInApply(config: Config, run: LinkedInApply) {
   run.stage = "search";
   run.queue = [];
   run.qi = 0;
+  run.page = 0;
   run.active = run.plan.searches[run.searchIdx];
   run.fallbacks = [...(run.active?.fallbacks ?? [])];
   await saveRun(run);
   await chrome.tabs.update(run.tabId, { url: searchUrl(run.portal, { ...run.plan.searches[run.searchIdx], remoteOnly: run.plan.remoteOnly, experience: run.plan.candidate.yearsOfExperience }) });
+}
+
+/** The shortlist sidebar's data: one row per job the AI looked at, kept across page loads in the run. */
+function markBoard(run: LinkedInApply, id: string, status: BoardRow["status"]) {
+  const row = run.board?.find((r) => r.id === id);
+  if (row) row.status = status;
+}
+
+/**
+ * LinkedIn: the shortlist of one results page is finished; the same search (the profile's title, place and date filter) is
+ * opened at its next page, whose jobs are shortlisted in turn.
+ */
+async function nextSearchPage(config: Config, run: LinkedInApply) {
+  run.seq += 1;
+  await closeExtTabs(run);
+  await touchApply(run);
+  await chrome.storage.session.set({ [pausedKey(run.id)]: false });
+  run.page = (run.page ?? 0) + 1;
+  run.stage = "search";
+  run.queue = [];
+  run.qi = 0;
+  run.pool = undefined;
+  run.fallbacks = [];
+  run.paceUntil = Date.now() + 60_000; // the page loading is not a stall
+  await saveRun(run);
+  await applyPost(config, run, { action: "progress", state: "RUNNING", message: `Shortlist done; opening page ${run.page + 1} of the search (${run.applied} sent so far)` }).catch(() => undefined);
+  const active = run.active ?? run.plan.searches[Math.max(run.searchIdx, 0)];
+  // Prefer the page's own address (it has the place number LinkedIn needs); a bare city name in the address is ignored by LinkedIn and gives all-India results.
+  let next = `${searchUrl(run.portal, { ...active, remoteOnly: run.plan.remoteOnly, experience: run.plan.candidate.yearsOfExperience })}`;
+  try {
+    if (run.searchHref && /linkedin\.com\/jobs\/search/.test(run.searchHref)) {
+      const u = new URL(run.searchHref);
+      u.searchParams.delete("currentJobId");
+      u.searchParams.set("start", String(run.page * LINKEDIN_PAGE_SIZE));
+      next = u.href;
+    } else next += `&start=${run.page * LINKEDIN_PAGE_SIZE}`;
+  } catch {
+    next += `&start=${run.page * LINKEDIN_PAGE_SIZE}`;
+  }
+  await chrome.tabs.update(run.tabId, { url: next });
 }
 
 /** Records how the current job ended, then goes on to the next one (or stops, if asked to, at the run's target, or at today's cap). */
@@ -511,9 +586,11 @@ async function completeJob(config: Config, run: LinkedInApply, outcome: string, 
   } else if (outcome === "SKIPPED") run.skipped = (run.skipped ?? 0) + 1;
   else run.failed = (run.failed ?? 0) + 1;
   run.lastOutcome = outcome;
+  markBoard(run, job.id, outcome === "APPLIED" || outcome === "SKIPPED" || outcome === "NEEDS_HUMAN" ? outcome : "FAILED");
   if (verdict.stop) return endLinkedInApply(config, run, "STOPPED", `Stopped. ${run.applied} application(s) sent.`);
   if (verdict.remaining <= 0) return endLinkedInApply(config, run, "DONE", `Today's limit reached. ${run.applied} application(s) sent.`);
   if (run.applied >= (run.plan.runTarget ?? 10)) return endLinkedInApply(config, run, "DONE", `Finished: ${run.applied} application(s) sent.`);
+  run.seen.push(job.id);
   run.qi += 1;
   await advanceLinkedInApply(config, run);
 }
@@ -556,8 +633,8 @@ async function handleLinkedInApply(message: Record<string, unknown>, sender: chr
       }
       if (run.stage === "external") return { kind: "external", seq: run.seq, job: run.queue[run.qi], candidate: run.plan.candidate, own: tabId === run.tabId, desiredTitle: desiredTitleOf(run) };
       if (tabId !== run.tabId) return null;
-      if (run.stage === "search") return { kind: "search", seq: run.seq, search: run.active ?? run.plan.searches[Math.max(run.searchIdx, 0)] ?? run.plan.searches[0], remoteOnly: !!run.plan.remoteOnly, candidate: run.plan.candidate };
-      return { kind: "job", seq: run.seq, job: run.queue[run.qi], candidate: run.plan.candidate, delayMs: run.delayMs, desiredTitle: desiredTitleOf(run) };
+      if (run.stage === "search") return { board: run.portal === "LINKEDIN" ? run.board : undefined, kind: "search", seq: run.seq, search: run.active ?? run.plan.searches[Math.max(run.searchIdx, 0)] ?? run.plan.searches[0], remoteOnly: !!run.plan.remoteOnly, candidate: run.plan.candidate };
+      return { board: run.portal === "LINKEDIN" ? run.board : undefined, kind: "job", seq: run.seq, job: run.queue[run.qi], candidate: run.plan.candidate, delayMs: run.delayMs, desiredTitle: desiredTitleOf(run) };
 
     case "liGetCode": {
       // A site sent the candidate a sign-in code or link. It is read from the candidate's own Gmail, already signed in in this browser.
@@ -663,7 +740,10 @@ async function handleLinkedInApply(message: Record<string, unknown>, sender: chr
       if (message.kind === "search") {
         const exclude = run.plan.excludeKeywords.map((k) => k.toLowerCase()).filter(Boolean);
         const done = new Set([...run.plan.appliedIds, ...run.seen]);
-        const fresh = (Array.isArray(message.jobs) ? (message.jobs as JobCard[]) : []).filter((j) => !done.has(j.id) && !exclude.some((k) => j.title.toLowerCase().includes(k)));
+        const fresh = (Array.isArray(message.jobs) ? (message.jobs as JobCard[]) : []).filter((j) => !done.has(j.id) && !j.applied && !exclude.some((k) => j.title.toLowerCase().includes(k)));
+        const linkedIn = run.portal === "LINKEDIN" && run.searchIdx >= 0;
+        // The address of the results page as LinkedIn settled it (with the candidate's place number), so the next page keeps the same place.
+        if (linkedIn && sender.tab?.url && (run.page ?? 0) === 0) run.searchHref = sender.tab.url;
         // Jobs from earlier, shorter searches of this round stay in the pool while a wider search adds more.
         const jobs = [...(run.pool ?? []), ...fresh].filter((j, i, all) => all.findIndex((o) => o.id === j.id) === i);
         // The long applications (on the company's own site) come first; Easy Apply ones after.
@@ -672,7 +752,7 @@ async function handleLinkedInApply(message: Record<string, unknown>, sender: chr
         if (Array.isArray(message.jobs) && message.jobs.length > 0) run.foundAny = true;
         // Nothing new here: loosen the search (city, then other titles, then the date filter, never a part marked "must") and read again.
         // Too few new jobs (not only none) is reason to widen: the next step is older jobs, then other places and titles.
-        let next = jobs.length < MIN_NEW_JOBS ? run.fallbacks.shift() : undefined;
+        let next = jobs.length < MIN_NEW_JOBS && (!linkedIn || (run.page ?? 0) === 0) ? run.fallbacks.shift() : undefined;
         // A step that lands on the very same page (a portal with fewer date choices) is skipped.
         while (next && run.active && searchUrl(run.portal, { ...next, remoteOnly: run.plan.remoteOnly, experience: run.plan.candidate.yearsOfExperience }) === searchUrl(run.portal, { ...run.active, remoteOnly: run.plan.remoteOnly, experience: run.plan.candidate.yearsOfExperience })) next = run.fallbacks.shift();
         if (next) {
@@ -685,9 +765,15 @@ async function handleLinkedInApply(message: Record<string, unknown>, sender: chr
           await chrome.tabs.update(run.tabId, { url: searchUrl(run.portal, { ...next, remoteOnly: run.plan.remoteOnly, experience: run.plan.candidate.yearsOfExperience }) });
           return { ok: true };
         }
+        let queue = jobs;
+        if (linkedIn) {
+          // LinkedIn: the AI shortlists the whole page against the candidate's saved profile; only the chosen jobs are opened.
+          if (!Array.isArray(message.jobs) || message.jobs.length === 0) run.page = MAX_SEARCH_PAGES; // the results ran out
+          queue = await shortlistPage(config, run, jobs);
+        }
         run.seen.push(...jobs.map((j) => j.id));
         run.pool = undefined;
-        run.queue = jobs;
+        run.queue = queue;
         run.qi = 0;
         await advanceLinkedInApply(config, run);
         return { ok: true };

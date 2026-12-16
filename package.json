@@ -4,11 +4,13 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "prebuild": "node scripts/build-extension.mjs && node scripts/build-agent-extension.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
     "seed": "tsx scripts/seed.ts",
-    "build:extension": "node scripts/build-extension.mjs"
+    "build:extension": "node scripts/build-extension.mjs",
+    "build:agent": "node scripts/build-agent-extension.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1150.0",
@@ -32,6 +34,7 @@
     "date-fns": "^4.4.0",
     "dotenv": "^17.4.2",
     "jose": "^6.2.12",
+    "jszip": "^3.10.2",
     "lucide-react": "^1.42.0",
     "mammoth": "^1.12.2",
     "mongoose": "^9.9.5",

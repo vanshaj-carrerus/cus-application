@@ -43,3 +43,4 @@ next-env.d.ts
 # generated candidate documents (resumes/cover letters) — contains PII, never commit
 /storage/
 /extension/dist/
+/extension-agent/dist/

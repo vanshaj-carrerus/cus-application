@@ -10,6 +10,8 @@ import { localAnswerBackend } from "@/lib/automation/localAnswerBackend";
 import type { FormQuestion, JobInfo } from "@/lib/automation/formEngine";
 import { PortalSyncError } from "@/lib/services/portalSyncService";
 import { assessFit } from "@/lib/automation/jobFit";
+import { captchaSolverConfigured, solveCaptcha, type CaptchaRequest } from "@/lib/automation/captchaSolver";
+import { triageJobs, type TriageCard } from "@/lib/automation/jobTriage";
 import { reviewRun, type ReviewInput } from "@/lib/automation/runSupervisor";
 import { assessOpenings } from "@/lib/automation/openings";
 import { composeApplicationEmail, type EmailJob } from "@/lib/automation/applyEmail";
@@ -23,9 +25,10 @@ type Body = { candidateId?: string; portal?: string } & (
   | { action: "plan" }
   | { action: "resume" }
   | { action: "review"; input: ReviewInput }
+  | { action: "triage"; cards: TriageCard[] }
   | { action: "claim"; job: JobResult }
   | { action: "progress"; state: "RUNNING" | "PAUSED"; message: string }
-  | { action: "answers"; job?: JobInfo; request: { action: "lookup"; asked: Array<{ id: string; label: string }> } | { action: "ask"; questions: FormQuestion[]; job?: JobInfo } | { action: "page"; page: PageSnapshot; job?: JobInfo } | { action: "next"; snapshot: StepSnapshot; job?: JobInfo } | { action: "account"; host: string; create?: boolean } | { action: "choose"; question: string; options: string[] } | { action: "applied"; jobId: string } | { action: "openings"; pageText: string } | { action: "fit" } | { action: "composeEmail"; to: string } | { action: "fixfield"; field: RejectedField } | { action: "used"; savedIds: string[] } | { action: "needed"; questions: Array<{ label: string; options?: string[]; required?: boolean }>; askedOn?: string } }
+  | { action: "answers"; job?: JobInfo; request: { action: "lookup"; asked: Array<{ id: string; label: string }> } | { action: "ask"; questions: FormQuestion[]; job?: JobInfo } | { action: "page"; page: PageSnapshot; job?: JobInfo } | { action: "next"; snapshot: StepSnapshot; job?: JobInfo } | { action: "account"; host: string; create?: boolean } | { action: "choose"; question: string; options: string[] } | ({ action: "captcha" } & CaptchaRequest) | { action: "applied"; jobId: string } | { action: "openings"; pageText: string } | { action: "fit" } | { action: "composeEmail"; to: string } | { action: "fixfield"; field: RejectedField } | { action: "used"; savedIds: string[] } | { action: "needed"; questions: Array<{ label: string; options?: string[]; required?: boolean }>; askedOn?: string } }
   | { action: "result"; job: JobResult; outcome: "APPLIED" | "SKIPPED" | "FAILED" | "NEEDS_HUMAN"; reason?: string; pageUrl?: string; screenshot?: string }
   | { action: "finish"; state: "DONE" | "STOPPED" | "FAILED"; message: string }
 );
@@ -80,6 +83,14 @@ export const POST = withHelperAuth(async (req, { user }) => {
           return NextResponse.json({ error: err instanceof Error ? err.message : "Could not review the run" });
         }
 
+      case "triage":
+        // LinkedIn: a page of search results judged against the candidate's saved profile. A failure here must not stop the run: the client then keeps every card.
+        try {
+          return NextResponse.json({ verdicts: await triageJobs(candidateId, Array.isArray(body.cards) ? body.cards : []) });
+        } catch (err) {
+          return NextResponse.json({ error: err instanceof Error ? err.message : "Could not shortlist the jobs" });
+        }
+
       case "resume":
         return NextResponse.json({ resume: await loadCandidateResume(candidateId) });
 
@@ -127,6 +138,14 @@ export const POST = withHelperAuth(async (req, { user }) => {
               return NextResponse.json({ index: await chooseOption(String(r.question ?? "").slice(0, 300), (r.options ?? []).slice(0, 25).map((o) => String(o).slice(0, 120)), facts) });
             } catch (err) {
               return NextResponse.json({ error: err instanceof Error ? err.message : "AI could not choose" });
+            }
+          case "captcha":
+            // A CAPTCHA the extension found on a page, solved through 2Captcha. No key or a failure means a person ticks it.
+            if (!captchaSolverConfigured()) return NextResponse.json({ error: "No CAPTCHA solver key is set" });
+            try {
+              return NextResponse.json({ token: await solveCaptcha({ kind: r.kind, sitekey: String(r.sitekey ?? ""), pageUrl: String(r.pageUrl ?? ""), action: r.action, invisible: r.invisible, enterprise: r.enterprise }) });
+            } catch (err) {
+              return NextResponse.json({ error: err instanceof Error ? err.message : "Could not solve the CAPTCHA" });
             }
           case "account":
             if (r.create === false) return NextResponse.json((await findAccount(candidate._id as never, String(r.host ?? ""))) ?? { none: true });

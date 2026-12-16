@@ -3,7 +3,7 @@ import { loadAgentState, rescue, saveAgentState } from "./ai-agent";
 import { signInWithAI, signInWithEmailCode } from "./external-apply";
 import { emailApplyIfAsked } from "./email-apply";
 import { applyLinkedInSearch, keepInPlace, type LinkedInSearchSpec } from "./linkedin-search";
-import { ASSIST_VERSION, MAX_JOBS_PER_SEARCH, type ApplyOutcome, type JobCard } from "./linkedin-shared";
+import { ASSIST_VERSION, MAX_JOBS_PER_SEARCH, type ApplyOutcome, type BoardRow, type JobCard } from "./linkedin-shared";
 
 /**
  * Applies to LinkedIn Easy Apply jobs from the candidate's own signed-in browser, one job per page load, only while
@@ -278,7 +278,10 @@ function scrollerOf(el: Element | null): HTMLElement | null {
   return null;
 }
 
-export async function readSearchResults(): Promise<JobCard[]> {
+/** Where the last read of the results came from (shown in the log, so a wrong list can be traced). */
+export let lastResultsSource = "";
+
+export async function readSearchResults(spec?: LinkedInSearchSpec): Promise<JobCard[]> {
   const SOURCES = 'a[href*="/jobs/view/"], a[href*="currentJobId="], [data-occludable-job-id], [data-job-id]';
   await waitFor(() => document.querySelector(SOURCES), 15_000);
   const found = new Map<string, JobCard>();
@@ -287,14 +290,15 @@ export async function readSearchResults(): Promise<JobCard[]> {
     const before = found.size;
     for (const el of document.querySelectorAll<HTMLElement>(SOURCES)) {
       const id = jobIdOf(el);
-      if (!id || found.has(id)) continue;
+      // A job number is digits; the page's footer ("About", "Accessibility", "Help Center") and top bar are never job cards.
+      if (!id || !/^\d{6,}$/.test(id) || found.has(id) || el.closest("footer, header, nav, aside, [role='contentinfo'], [role='banner']")) continue;
       const card = (el.closest("li") ?? (el.matches("a") ? el.parentElement : el)) as HTMLElement | null;
       const text = card?.innerText ?? "";
       // A card reads: title, company, location, then "Viewed", "Easy Apply", "3 hours ago"...
       const lines = text.split(/\n/).map(clean).filter(Boolean);
       const title = lines[0] || clean(el.textContent);
       const details = lines.slice(1).filter((l) => l !== title && !l.startsWith(title) && !/with verification|^viewed|easy apply|^promoted|\bago$|applicants?|^actively|^\d/i.test(l));
-      if (title && title.length < 160) found.set(id, { id, title, company: details[0], location: details[1], easy: /easy apply/i.test(text), url: `https://www.linkedin.com/jobs/view/${id}/` });
+      if (title && title.length < 160 && !/^(about|accessibility|help center|privacy & terms|ad choices|advertising|business services|get the linkedin app|more)$/i.test(title)) found.set(id, { id, title, company: details[0], location: details[1], easy: /easy apply/i.test(text), card: lines.slice(1).filter((l) => l !== title).join(" | ").slice(0, 300), applied: lines.some((l) => /^applied$/i.test(l)), url: `https://www.linkedin.com/jobs/view/${id}/` });
     }
     quiet = found.size === before ? quiet + 1 : 0;
     // The results list loads more cards as it is scrolled.
@@ -304,23 +308,45 @@ export async function readSearchResults(): Promise<JobCard[]> {
   }
   // The cards on this page are not always readable (the newer layout hides the job numbers): LinkedIn's own public job feed lists
   // the same search with every job's number, title, company and place, so it fills in what the page did not give.
+  const fromPage = found.size;
+  let fromFeed = 0;
   if (found.size < 8) {
-    for (const job of await readFromFeed().catch(() => [] as JobCard[])) if (!found.has(job.id) && found.size < MAX_JOBS_PER_SEARCH) found.set(job.id, job);
+    for (const job of await readFromFeed(spec).catch(() => [] as JobCard[])) if (!found.has(job.id) && found.size < MAX_JOBS_PER_SEARCH) {
+      found.set(job.id, job);
+      fromFeed++;
+    }
   }
+  lastResultsSource = `${fromPage} read from the page, ${fromFeed} from LinkedIn's job feed`;
   return [...found.values()].slice(0, MAX_JOBS_PER_SEARCH);
 }
 
 /** The jobs of the search shown on this page (same words, place and date window), read from LinkedIn's public job feed, newest first. */
-async function readFromFeed(): Promise<JobCard[]> {
+async function readFromFeed(spec?: LinkedInSearchSpec): Promise<JobCard[]> {
   const here = new URL(location.href).searchParams;
   const query = new URLSearchParams();
   for (const key of ["keywords", "geoId", "location", "f_TPR", "f_WT"]) {
     const value = here.get(key);
     if (value) query.set(key, value);
   }
+  if (!query.get("keywords") && spec?.keywords) query.set("keywords", spec.keywords);
+  // The address bar often carries no place at all (the page's own location box holds it). A feed asked without a place lists the whole
+  // country, so the candidate's place is looked up (LinkedIn's place number) and always sent.
+  if (spec?.location && !query.get("geoId")) {
+    const city = spec.location.split(",")[0].trim();
+    const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const hits = await fetch(`/jobs-guest/api/typeaheadHits?typeaheadType=GEO&query=${encodeURIComponent(city)}`, { credentials: "include" }).then((r) => (r.ok ? r.json() : [])).catch(() => []);
+    const places = (Array.isArray(hits) ? hits : []).filter((h: { id?: string | number; displayName?: string }) => h.id && h.displayName && norm(h.displayName).includes(norm(city)));
+    const state = norm(spec.location.split(",")[1] ?? "");
+    const best = places.find((h: { displayName?: string }) => norm(h.displayName ?? "") === norm(spec.location)) ?? places.find((h: { displayName?: string }) => !!state && norm(h.displayName ?? "").includes(state)) ?? places[0];
+    if (best) {
+      query.set("geoId", String(best.id));
+      query.set("location", best.displayName ?? spec.location);
+    } else query.set("location", spec.location);
+  }
   query.set("sortBy", "DD");
+  const base = Number(here.get("start") ?? 0) || 0;
   const out: JobCard[] = [];
-  for (let start = 0; start < MAX_JOBS_PER_SEARCH + 10 && out.length < MAX_JOBS_PER_SEARCH; start += 10) {
+  for (let start = base; start < base + MAX_JOBS_PER_SEARCH + 10 && out.length < MAX_JOBS_PER_SEARCH; start += 10) {
     query.set("start", String(start));
     const res = await fetch(`/jobs-guest/jobs/api/seeMoreJobPostings/search?${query}`, { credentials: "include" });
     if (!res.ok) break;
@@ -340,7 +366,8 @@ async function readFromFeed(): Promise<JobCard[]> {
       });
     }
   }
-  return out;
+  // The feed states each job's place plainly, so it is checked here: only the candidate's city, its state, or remote.
+  return spec?.location ? keepInPlace(out, spec) : out;
 }
 
 /* ── one Easy Apply ───────────────────────────────────────────────────── */
@@ -457,6 +484,33 @@ function plainNumber(value: string, around: string): string | null {
 }
 
 const NUMERIC_BOX = /how many|number of|years?\b|months?\b|\bdays?\b|\bctc\b|\blpa\b|salary|compensation|notice period|\bage\b|percentage|\bgpa\b|\bcgpa\b/i;
+
+/**
+ * Before a step is submitted: every box that asks for a figure (years, CTC, notice period...) and holds words or units ("500000 INR",
+ * "7 Days", "3 years") gets the plain number, which is what LinkedIn's numeric boxes accept. Done up front so the step never bounces, and
+ * again whenever a box shows an error (a re-fill of the step can put the words back). Returns how many boxes were changed.
+ */
+async function plainNumbersIn(modal: HTMLElement, send: Send, where: string): Promise<number> {
+  let changed = 0;
+  const boxes = deepAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea", modal).filter((i) => visible(i) && !/^(hidden|checkbox|radio|file|submit|button|email|tel|url|password|date)$/.test((i as HTMLInputElement).type));
+  for (const el of boxes) {
+    const value = el.value.trim();
+    if (!value || /^\d+(\.\d+)?$/.test(value) || el instanceof HTMLTextAreaElement) continue;
+    const label = labelFor(el);
+    const flagged = el.getAttribute("aria-invalid") === "true" || !!errorOf(el);
+    const numericBox = el.type === "number" || /numeric|decimal/.test(el.inputMode) || NUMERIC_BOX.test(label);
+    if (!numericBox && !flagged) continue;
+    const around = clean(el.closest("div")?.parentElement?.textContent).slice(0, 240);
+    const next = plainNumber(value, `${label} ${around}`);
+    // Only a box that is a figure: the value must be a number with units or words around it, not free text that happens to hold a digit.
+    if (next === null || next === value || !/^[^a-z]*\d[\d.,\s]*\s*(inr|rs\.?|usd|lpa|lakhs?|days?|weeks?|months?|years?|yrs?|\+|-)?[a-z\s.]*$/i.test(value) || value.split(/\s+/).length > 4) continue;
+    await say(send, `${where}: "${label.slice(0, 50)}" holds "${value.slice(0, 20)}"; a figure is expected, typing ${next}`, true);
+    setFieldValue(el as HTMLInputElement, next);
+    changed++;
+    await sleep(200);
+  }
+  return changed;
+}
 
 /**
  * Boxes LinkedIn rejects ("Invalid input", "Enter a whole number"). For each one the box's own rules are read (type, input mode, pattern,
@@ -600,6 +654,103 @@ export function clearRunTraces(keepBox = false) {
     if (root instanceof ShadowRoot) root.host.remove();
     statusBox = null;
   }
+  if (!keepBox && boardBox) {
+    const root = boardBox.getRootNode();
+    if (root instanceof ShadowRoot) root.host.remove();
+    boardBox = null;
+  }
+}
+
+/* ── the shortlist sidebar (LinkedIn): the jobs the AI chose and rejected from the search page ─────────── */
+
+let boardBox: HTMLElement | null = null;
+const STATUS_LOOK: Record<BoardRow["status"], { text: string; color: string }> = {
+  WAITING: { text: "waiting", color: "#94a3b8" },
+  APPLYING: { text: "applying now", color: "#38bdf8" },
+  APPLIED: { text: "applied", color: "#4ade80" },
+  SKIPPED: { text: "skipped", color: "#fbbf24" },
+  FAILED: { text: "not finished", color: "#f87171" },
+  NEEDS_HUMAN: { text: "needs you", color: "#fb923c" },
+};
+
+function drawBoard(rows: BoardRow[]) {
+  if (rows.length === 0) return;
+  if (!boardBox || !boardBox.isConnected) {
+    const host = document.createElement("div");
+    host.setAttribute("popover", "manual");
+    host.style.cssText = "all:initial;position:fixed;inset:72px 16px auto auto;margin:0;padding:0;border:0;background:transparent;overflow:visible;width:auto;height:auto;z-index:2147483647";
+    const box = document.createElement("div");
+    box.style.cssText = "box-sizing:border-box;background:#0f172a;color:#fff;font:12px/1.45 system-ui,sans-serif;border-radius:8px;width:340px;max-height:calc(100vh - 100px);overflow-y:auto;overflow-x:hidden;box-shadow:0 4px 16px rgba(0,0,0,.35)";
+    host.attachShadow({ mode: "closed" }).append(box);
+    document.documentElement.append(host);
+    boardBox = box;
+  }
+  const host = (boardBox.getRootNode() as ShadowRoot).host as HTMLElement;
+  try {
+    if (host.matches(":popover-open")) host.hidePopover();
+    host.showPopover();
+  } catch {
+    /* an older browser: the panel stays an ordinary fixed element */
+  }
+
+  const collapsed = sessionStorage.getItem("cusBoardCollapsed") === "1";
+  const selected = rows.filter((r) => r.verdict === "SELECTED");
+  const rejected = rows.filter((r) => r.verdict === "REJECTED");
+  const keep = boardBox.scrollTop;
+  boardBox.replaceChildren();
+
+  const head = document.createElement("div");
+  head.style.cssText = "position:sticky;top:0;padding:8px 12px;background:#0f172a;font-weight:600;color:#cbd5e1;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;border-bottom:1px solid #1e293b";
+  const title = document.createElement("span");
+  title.textContent = `AI shortlist · ${selected.length} chosen · ${rejected.length} rejected`;
+  const toggle = document.createElement("span");
+  toggle.textContent = collapsed ? "Show ▾" : "Hide ▴";
+  toggle.style.cssText = "flex:none;font:600 11px system-ui,sans-serif;color:#fff;background:#334155;padding:3px 10px;border-radius:5px";
+  head.append(title, toggle);
+  head.addEventListener("click", () => {
+    sessionStorage.setItem("cusBoardCollapsed", collapsed ? "0" : "1");
+    drawBoard(rows);
+  });
+  boardBox.append(head);
+  if (collapsed) return;
+
+  const section = (label: string, list: BoardRow[], dim: boolean) => {
+    if (list.length === 0) return;
+    const h = document.createElement("div");
+    h.style.cssText = "padding:8px 12px 2px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:.04em;font-size:10px";
+    h.textContent = `${label} (${list.length})`;
+    boardBox!.append(h);
+    for (const r of list) {
+      const row = document.createElement("div");
+      row.style.cssText = `padding:6px 12px;border-top:1px solid #1e293b;${dim ? "opacity:.6" : ""}${r.status === "APPLYING" ? ";background:#0c4a6e55" : ""}`;
+      const top = document.createElement("div");
+      top.style.cssText = "display:flex;justify-content:space-between;gap:8px;font-weight:600";
+      const name = document.createElement("span");
+      name.style.cssText = "min-width:0;overflow-wrap:anywhere";
+      name.textContent = r.title;
+      const tag = document.createElement("span");
+      const look = dim ? { text: typeof r.score === "number" ? `${r.score}` : "no", color: "#f87171" } : STATUS_LOOK[r.status];
+      tag.style.cssText = `flex:none;color:${look.color};font-size:11px`;
+      tag.textContent = !dim && typeof r.score === "number" && r.status === "WAITING" ? `${r.score} · ${look.text}` : look.text;
+      top.append(name, tag);
+      const sub = document.createElement("div");
+      sub.style.cssText = "color:#94a3b8";
+      sub.textContent = [r.company, r.location].filter(Boolean).join(" · ");
+      row.append(top, sub);
+      if (r.reason) {
+        const why = document.createElement("div");
+        why.style.cssText = "color:#64748b;font-size:11px;overflow-wrap:anywhere";
+        why.textContent = r.reason;
+        row.append(why);
+      }
+      boardBox!.append(row);
+    }
+  };
+  // The job being worked on, then those waiting, then the finished ones.
+  const order: Record<BoardRow["status"], number> = { APPLYING: 0, WAITING: 1, NEEDS_HUMAN: 2, FAILED: 3, SKIPPED: 3, APPLIED: 4 };
+  section("Chosen for this candidate", [...selected].sort((a, b) => order[a.status] - order[b.status]), false);
+  section("Rejected by the AI", rejected, true);
+  boardBox.scrollTop = keep;
 }
 
 /** Only the last 50 steps are kept, shown and sent to the supervisor; older ones are dropped as new ones arrive. */
@@ -946,6 +1097,7 @@ async function attemptJob(job: JobCard, candidate: AssistCandidate, send: Send, 
 
     await pause(900, 2_200); // a look over the step before moving on
     await say(send, `${where}: clicking ${action.kind === "review" ? "Review" : "Next"}`);
+    await plainNumbersIn(modal, send, where);
     const before = stepSignature(modal);
     press(action.el);
     const moved = await waitFor(() => {
@@ -959,7 +1111,7 @@ async function attemptJob(job: JobCard, candidate: AssistCandidate, send: Send, 
     // Still on the same step: LinkedIn is asking for something that was not filled in.
     stuck += 1;
     // A box LinkedIn rejected ("Invalid input"): read what it expects and correct it (by rule, else with the AI), then press again.
-    if ((await fixRejectedFields(modal, send, info, where)) > 0) {
+    if ((await plainNumbersIn(modal, send, where)) + (await fixRejectedFields(modal, send, info, where)) > 0) {
       stuck = 0;
       continue;
     }
@@ -1012,8 +1164,9 @@ export async function applyToJob(job: JobCard, candidate: AssistCandidate, send:
 /** Content-script entry: if this tab is the Start run's tab, do the task for this page and report back. */
 export async function runLinkedInApplyIfAsked(send: Send) {
   if (window !== window.top || !/(^|\.)linkedin\.com$/.test(location.hostname)) return;
-  const task = await send<{ kind: "search" | "job" | "external"; seq: number; search?: LinkedInSearchSpec; job?: JobCard; candidate?: AssistCandidate; delayMs?: number } | null>({ type: "liApplyTask" });
+  const task = await send<{ kind: "search" | "job" | "external"; seq: number; search?: LinkedInSearchSpec; job?: JobCard; candidate?: AssistCandidate; delayMs?: number; board?: BoardRow[] } | null>({ type: "liApplyTask" });
   if (task?.candidate) runContext.candidate = task.candidate;
+  if (task?.board?.length) drawBoard(task.board);
   if (!task?.kind || task.kind === "external") return;
   try {
     if (!(await clearChallenge(send))) throw new Error("Verification was not completed in time");
@@ -1025,9 +1178,11 @@ export async function runLinkedInApplyIfAsked(send: Send) {
         await say(send, `LinkedIn: could not set the location (${err instanceof Error ? err.message : "error"})`, true);
         return null;
       });
-      let jobs = await readSearchResults();
-      // When the page really shows the candidate's place, LinkedIn already chose these jobs by distance (a town nearby is fine). Only
-      // when the place could not be set are the cards filtered by their text.
+      let jobs = await readSearchResults(task.search);
+      await say(send, `LinkedIn: jobs read: ${lastResultsSource}`, true);
+      // When the page really shows the candidate's place (e.g. "Ahmedabad (40 km)"), LinkedIn already chose these jobs by distance and
+      // is trusted: the card text is not reliable enough to second-guess it. Only when the place could not be set are the cards
+      // filtered by their text.
       if (task.search?.location && !(set?.confirmed ?? false)) {
         const inPlace = keepInPlace(jobs, task.search);
         await say(send, `LinkedIn: ${inPlace.length} of ${jobs.length} jobs are in ${task.search.location.split(",")[0]} (the page shows "${set?.shown || "another place"}")`, true);

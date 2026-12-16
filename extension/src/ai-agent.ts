@@ -3,6 +3,7 @@ import type { StepAction, StepElement, StepPlan, StepSnapshot, ValueToken } from
 import { codeInputs, typeCode } from "./auto-login";
 import { isPortalHost } from "./linkedin-shared";
 import { mailtoAddress } from "./email-apply";
+import { solveCaptchaOnPage } from "./captcha-solver";
 import { captureOpen, clean, deepAll, press, say, sleep, visible, type Send } from "./linkedin-apply";
 
 /**
@@ -92,6 +93,7 @@ const captchaSolvedNow = () => deepAll<HTMLTextAreaElement | HTMLInputElement>('
 
 /** The person has 30 seconds to tick a visible CAPTCHA. True if it was solved (or went away) in time. */
 async function waitForCaptcha(send: Send, host: string): Promise<boolean> {
+  if (await solveCaptchaOnPage(send, host)) return true;
   await say(send, `${host}: a CAPTCHA is showing. Tick it within 30 seconds, otherwise the next application starts`);
   const end = Date.now() + 30_000;
   while (Date.now() < end) {

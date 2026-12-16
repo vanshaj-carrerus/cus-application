@@ -107,14 +107,15 @@ export async function findRecentApplication(candidateId: string, portal: string,
  * a step at a time), then without the city, then other job titles (with, then without the city). A part marked "must" in the
  * profile is never changed.
  */
-export function fallbackSearches(s: SearchSpec, profile: { alternateKeywords?: string[]; titleRequired?: boolean; locationRequired?: boolean; recentRequired?: boolean }): SearchSpec[] {
+export function fallbackSearches(s: SearchSpec, profile: { alternateKeywords?: string[]; titleRequired?: boolean; locationRequired?: boolean; recentRequired?: boolean; keepCity?: boolean }): SearchSpec[] {
   const out: SearchSpec[] = [];
   const add = (keywords: string, location: string, dateLevel: number) => {
     if (keywords === s.keywords && location === s.location && dateLevel === 0) return; // the search itself
     if (!out.some((o) => o.keywords === keywords && o.location === location && (o.dateLevel ?? 0) === dateLevel)) out.push({ keywords, location, ...(dateLevel ? { dateLevel } : {}) });
   };
   const widerDates = profile.recentRequired ? [] : [1, 2]; // 1 = two weeks, 2 = a month; never older than a month
-  const canDropCity = !!s.location && !profile.locationRequired;
+  // LinkedIn only: the candidate's place from the profile is never loosened, since a search "anywhere" fills the run with jobs in other cities.
+  const canDropCity = !!s.location && !profile.locationRequired && !profile.keepCity;
   const alternates = profile.titleRequired ? [] : (profile.alternateKeywords ?? []).map((t) => t.trim()).filter((t) => t && t.toLowerCase() !== s.keywords.toLowerCase());
 
   for (const level of widerDates) add(s.keywords, s.location, level); // same search, older jobs
@@ -163,7 +164,7 @@ export async function planApply(candidateId: string, portal: string): Promise<Ap
   const searches = titles
     .flatMap((keywords) => locations.map((location) => ({ keywords, location })))
     .slice(0, MAX_SEARCHES)
-    .map((s) => ({ ...s, fallbacks: fallbackSearches(s, { ...profile.toObject(), alternateKeywords }) }));
+    .map((s) => ({ ...s, fallbacks: fallbackSearches(s, { ...profile.toObject(), alternateKeywords, keepCity: portal === "LINKEDIN" }) }));
 
   // Unfinished applications come first; everything else the candidate already has (sent or queued) is never searched for again.
   const [apps, unfinished] = await Promise.all([

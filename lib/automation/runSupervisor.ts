@@ -24,6 +24,8 @@ export interface ReviewInput {
   tried: string[];
   /** How many times this run has already changed its search because of a review. */
   level: number;
+  /** Which portal the run is on (LinkedIn runs never drop the candidate's city). */
+  portal?: string;
 }
 
 export type ReviewAction = "none" | "widen_dates" | "other_role" | "new_roles";
@@ -150,7 +152,7 @@ Return JSON only: {"good": false, "diagnosis": "one short sentence saying what i
 
   if (action === "widen_dates") return { action, diagnosis, dateLevel: Math.min(MAX_DATE_LEVEL, dateLevel + 1) };
 
-  const spec = (keywords: string) => ({ keywords, location, fallbacks: fallbackSearches({ keywords, location }, { alternateKeywords: [], recentRequired: profile?.recentRequired, locationRequired: profile?.locationRequired, titleRequired: true }) });
+  const spec = (keywords: string) => ({ keywords, location, fallbacks: fallbackSearches({ keywords, location }, { alternateKeywords: [], recentRequired: profile?.recentRequired, locationRequired: profile?.locationRequired, titleRequired: true, keepCity: input.portal === "LINKEDIN" }) });
 
   if (action === "other_role") {
     const titles = untried.slice(0, 2);

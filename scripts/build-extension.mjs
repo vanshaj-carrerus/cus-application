@@ -3,7 +3,7 @@
 //   npm run build:extension
 import { build } from "esbuild";
 import { copyFileSync, mkdirSync, rmSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { zipDir } from "./zip-dir.mjs";
 import path from "node:path";
 
 const root = process.cwd();
@@ -33,9 +33,5 @@ copyFileSync(path.join(root, "extension", "manifest.json"), path.join(dist, "man
 copyFileSync(path.join(root, "extension", "popup.html"), path.join(dist, "popup.html"));
 
 rmSync(zip, { force: true });
-if (process.platform === "win32") {
-  execFileSync("powershell.exe", ["-NoProfile", "-Command", `Compress-Archive -Path '${path.join(dist, "*")}' -DestinationPath '${zip}' -Force`], { stdio: "inherit" });
-} else {
-  execFileSync("zip", ["-r", "-q", zip, "."], { cwd: dist, stdio: "inherit" });
-}
+await zipDir(dist, zip);
 console.log(`[extension] built ${path.relative(root, dist)} and ${path.relative(root, zip)}`);
