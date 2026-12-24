@@ -11,6 +11,9 @@ export interface IUser extends Document {
   isActive: boolean;
   lastLoginAt?: Date;
   candidateId?: Types.ObjectId; // set when role === "CANDIDATE"; links the login to their Candidate record
+  /** Departments and teams this person is in. For an admin: the ones they handle (see lib/auth/scope.ts). A team is not repeated as its department. */
+  departmentIds: Types.ObjectId[];
+  teamIds: Types.ObjectId[];
   /** Part of every session token. Raising it signs the user out everywhere (deactivation, password reset, "sign out of all devices"). */
   tokenVersion: number;
   invitedBy?: Types.ObjectId;
@@ -35,6 +38,8 @@ const UserSchema = new Schema<IUser>(
     isActive: { type: Boolean, default: true },
     lastLoginAt: Date,
     candidateId: { type: Schema.Types.ObjectId, ref: "Candidate" },
+    departmentIds: { type: [{ type: Schema.Types.ObjectId, ref: "Department" }], default: [] },
+    teamIds: { type: [{ type: Schema.Types.ObjectId, ref: "Team" }], default: [] },
     tokenVersion: { type: Number, default: 0 },
     invitedBy: { type: Schema.Types.ObjectId, ref: "User" },
     deactivatedAt: Date,
@@ -44,6 +49,8 @@ const UserSchema = new Schema<IUser>(
 );
 
 UserSchema.index({ role: 1 });
+UserSchema.index({ departmentIds: 1 });
+UserSchema.index({ teamIds: 1 });
 UserSchema.index({ candidateId: 1 }, { sparse: true });
 
 export const User: Model<IUser> = models.User || model<IUser>("User", UserSchema);

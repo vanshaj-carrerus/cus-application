@@ -55,11 +55,6 @@ test("candidate logins can never be given permissions that show other people's d
   assert.ok(!perms.includes("admin:manage"));
 });
 
-test("client logins keep their defaults until client data separation exists", () => {
-  assert.equal(isRoleEditable("CLIENT"), false);
-  assert.deepEqual(effectivePermissions("CLIENT", { added: ["candidates:read"], removed: ["jobs:read"] }), defaultPermissions("CLIENT"));
-});
-
 test("overrideFor round-trips and is empty for the defaults", () => {
   assert.deepEqual(overrideFor("ADMIN", defaultPermissions("ADMIN")), { added: [], removed: [] });
   const wanted = [...defaultPermissions("HIRING_MANAGER").filter((p) => p !== "analytics:read"), "users:manage" as const];
@@ -83,7 +78,6 @@ test("who can invite whom", () => {
   assert.deepEqual(invitableRoles("ADMIN"), ["RECRUITER", "HIRING_MANAGER", "CANDIDATE"]);
   assert.deepEqual(invitableRoles("RECRUITER"), ["CANDIDATE"]);
   assert.deepEqual(invitableRoles("CANDIDATE"), []);
-  for (const r of ROLES) assert.ok(!invitableRoles(r).includes("CLIENT"), "client invites are off");
 });
 
 test("role changes stay among staff roles the actor outranks", () => {
@@ -91,7 +85,6 @@ test("role changes stay among staff roles the actor outranks", () => {
   assert.deepEqual(roleChangeOptions("ADMIN", "ADMIN"), [], "admins can't change other admins");
   assert.deepEqual(roleChangeOptions("SUPER_ADMIN", "ADMIN"), ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER"]);
   assert.deepEqual(roleChangeOptions("SUPER_ADMIN", "CANDIDATE"), [], "candidate logins keep their role");
-  assert.deepEqual(roleChangeOptions("SUPER_ADMIN", "CLIENT"), []);
 });
 
 test("invite status", () => {

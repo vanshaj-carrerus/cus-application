@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ChevronLeft, ChevronRight, KeyRound, LogOut, MoreHorizontal, Pencil, Search, Trash2, UserCheck, UserX } from "lucide-react";
 import { ROLES } from "@/lib/models/enums";
 import { outranks, roleLabel } from "@/lib/auth/roles";
+import type { OrgView } from "@/lib/services/orgService";
 import type { UserListResult, UserRow } from "@/lib/services/userAdminService";
 import type { DeliveryResult } from "@/lib/services/inviteService";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,10 @@ function reasonsFor(me: Me, user: UserRow, activeSuperAdmins: number): Reasons {
 }
 
 export function UsersTab(props: {
+  org: OrgView | null;
+  /** "department:<id>", "team:<id>", "none" or "" for everyone. */
+  unit: string;
+  onUnitChange: (unit: string) => void;
   me: Me;
   version: number;
   mailConfigured: boolean;
@@ -50,7 +55,7 @@ export function UsersTab(props: {
   notify: Notify;
   showLink: (link: SharedLink) => void;
 }) {
-  const { me, version, mailConfigured, onChanged, notify, showLink } = props;
+  const { org, unit, onUnitChange, me, version, mailConfigured, onChanged, notify, showLink } = props;
   const [search, setSearch] = useState("");
   const q = useDebounced(search.trim(), 300);
   const [role, setRole] = useState("");
@@ -60,7 +65,7 @@ export function UsersTab(props: {
   const [pending, setPending] = useState<Pending | null>(null);
   const [resetDelivery, setResetDelivery] = useState<"email" | "link">(mailConfigured ? "email" : "link");
 
-  const query = new URLSearchParams({ page: String(page), limit: "25", ...(q && { q }), ...(role && { role }), ...(status && { status }) }).toString();
+  const query = new URLSearchParams({ page: String(page), limit: "25", ...(q && { q }), ...(role && { role }), ...(status && { status }), ...(unit && { unit }) }).toString();
   const key = `${query}#${version}`;
   const [result, setResult] = useState<{ key: string; data?: UserListResult; error?: string } | null>(null);
 
@@ -135,16 +140,27 @@ export function UsersTab(props: {
           <option value="active">Active</option>
           <option value="deactivated">Deactivated</option>
         </NativeSelect>
+        {!!org?.departments.length && (
+          <NativeSelect aria-label="Filter by department or team" value={unit} onChange={(e) => setFilter(() => onUnitChange(e.target.value))}>
+            <option value="">All departments</option>
+            {org.departments.flatMap((d) => [
+              ...(d.whole ? [<option key={d.id} value={`department:${d.id}`}>{d.name}</option>] : []),
+              ...d.teams.map((t) => <option key={t.id} value={`team:${t.id}`}>{`${d.name} › ${t.name}`}</option>),
+            ])}
+            {org.canEdit && <option value="none">Staff without a department</option>}
+          </NativeSelect>
+        )}
       </div>
 
       {result?.error && result.key === key && <ErrorLine text={result.error} />}
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-        <table className="w-full min-w-190 text-sm">
+        <table className="w-full min-w-225 text-sm">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-left text-xs font-medium text-slate-500">
               <th className="px-4 py-2.5 font-medium">User</th>
               <th className="px-3 py-2.5 font-medium">Role</th>
+              <th className="px-3 py-2.5 font-medium">Departments &amp; teams</th>
               <th className="px-3 py-2.5 font-medium">Status</th>
               <th className="px-3 py-2.5 font-medium">Last sign-in</th>
               <th className="px-3 py-2.5 font-medium">Added</th>
@@ -157,7 +173,7 @@ export function UsersTab(props: {
             {loading && !data
               ? Array.from({ length: 5 }, (_, i) => (
                   <tr key={i} className="border-b border-slate-100 last:border-0">
-                    <td className="px-4 py-3" colSpan={6}>
+                    <td className="px-4 py-3" colSpan={7}>
                       <Skeleton className="h-8 w-full" />
                     </td>
                   </tr>
@@ -179,8 +195,8 @@ export function UsersTab(props: {
                 ))}
             {!loading && data?.users.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-4 py-10 text-center text-sm text-slate-500">
-                  {q || role || status ? "No users match these filters." : "No users yet."}
+                <td colSpan={7} className="px-4 py-10 text-center text-sm text-slate-500">
+                  {q || role || status || unit ? "No users match these filters." : "No users yet."}
                 </td>
               </tr>
             )}
@@ -210,6 +226,7 @@ export function UsersTab(props: {
       )}
 
       <EditUserDialog
+        org={org}
         user={editing}
         me={me}
         lastSuperAdmin={!!editing && editing.role === "SUPER_ADMIN" && editing.isActive && activeSuperAdmins <= 1}
@@ -274,6 +291,7 @@ function confirmText(p: Pending): React.ReactNode {
       return (
         <>
           <p>They lose access immediately and disappear from this list. This can&apos;t be undone.</p>
+          {p.user.candidates > 0 && <p>Candidates only they were assigned to are assigned to you instead, so none gets lost.</p>}
           <p>Past applications and activity keep their name. The email address {p.user.email} can be invited again later.</p>
         </>
       );
@@ -316,6 +334,20 @@ function UserRowView(props: {
       </td>
       <td className="px-3 py-2.5">
         <RoleBadge role={u.role} />
+        {u.candidates > 0 && <div className="mt-0.5 text-[11px] text-slate-500">{plural(u.candidates, "candidate")} assigned</div>}
+      </td>
+      <td className="px-3 py-2.5 text-xs text-slate-600">
+        {u.units.length > 0 ? (
+          <ul>
+            {u.units.map((x) => (
+              <li key={x.id}>{x.label}</li>
+            ))}
+          </ul>
+        ) : u.role === "SUPER_ADMIN" ? (
+          <span className="text-slate-400">Everything</span>
+        ) : u.role === "CANDIDATE" ? null : (
+          <span className="text-amber-700">None</span>
+        )}
       </td>
       <td className="px-3 py-2.5">
         {u.isActive ? (
@@ -345,7 +377,7 @@ function UserRowView(props: {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuLabel className="truncate">{u.email}</DropdownMenuLabel>
-            <MenuAction reason={reasons.edit} onSelect={props.onEdit} icon={<Pencil />} label="Edit details and role" />
+            <MenuAction reason={reasons.edit} onSelect={props.onEdit} icon={<Pencil />} label="Edit details, role and teams" />
             <MenuAction reason={reasons.reset} onSelect={() => props.onAsk("reset")} icon={<KeyRound />} label="Send password reset link" />
             <MenuAction reason={reasons.signOut} onSelect={() => props.onAsk("signout")} icon={<LogOut />} label="Sign out everywhere" />
             <DropdownMenuSeparator />

@@ -138,6 +138,7 @@ export async function createCandidateFromResume(params: {
     preferredRoles: parsed.preferredRoles,
     resumeText: text,
     resumeFiles: [{ url: params.fileUrl, filename: params.filename, uploadedAt: new Date() }],
+    assigneeIds: params.assignedRecruiterId ? [params.assignedRecruiterId] : [],
     assignedRecruiterId: params.assignedRecruiterId,
     status: "NEW",
     source: "RESUME_UPLOAD",

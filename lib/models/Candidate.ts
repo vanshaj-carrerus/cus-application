@@ -91,6 +91,9 @@ export interface ICandidate extends Document {
   applicationDossier?: Record<string, unknown>;
   dossierAt?: Date;
   status: CandidateStatus;
+  /** Everyone who works on this candidate. Change it through lib/services/assignmentService.ts. */
+  assigneeIds: Types.ObjectId[];
+  /** The main one of assigneeIds: new applications are filed under them. */
   assignedRecruiterId?: Types.ObjectId;
   lastContactedAt?: Date;
   source?: string;
@@ -159,6 +162,7 @@ const CandidateSchema = new Schema<ICandidate>(
     applicationDossier: { type: Schema.Types.Mixed },
     dossierAt: Date,
     status: { type: String, enum: CANDIDATE_STATUSES, default: "NEW" },
+    assigneeIds: { type: [{ type: Schema.Types.ObjectId, ref: "User" }], default: [] },
     assignedRecruiterId: { type: Schema.Types.ObjectId, ref: "User" },
     lastContactedAt: Date,
     source: String,
@@ -171,5 +175,6 @@ CandidateSchema.index({ email: 1 });
 CandidateSchema.index({ status: 1 });
 CandidateSchema.index({ skills: 1 });
 CandidateSchema.index({ assignedRecruiterId: 1 });
+CandidateSchema.index({ assigneeIds: 1 });
 
 export const Candidate: Model<ICandidate> = models.Candidate || model<ICandidate>("Candidate", CandidateSchema);

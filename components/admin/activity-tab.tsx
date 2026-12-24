@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Ban, KeyRound, LogOut, MailPlus, Pencil, ShieldCheck, Trash2, UserCheck, UserPlus, UserX, type LucideIcon } from "lucide-react";
+import { Ban, Building2, KeyRound, LogOut, MailPlus, Pencil, ShieldCheck, Trash2, UserCheck, UserPlus, Users, UserX, type LucideIcon } from "lucide-react";
 import type { ActivityItem } from "@/lib/services/auditService";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -22,6 +22,9 @@ const ICONS: Record<string, LucideIcon> = {
   PASSWORD_RESET_COMPLETED: KeyRound,
   PORTAL_LOGIN_SET: KeyRound,
   PERMISSIONS_CHANGED: ShieldCheck,
+  USER_UNITS_CHANGED: Building2,
+  ORG_CHANGED: Building2,
+  CANDIDATE_ASSIGNED: Users,
 };
 
 interface Page {

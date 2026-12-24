@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { withHelperAuth } from "@/lib/api/helperAuth";
 import { connectDB } from "@/lib/db/mongodb";
 import { User } from "@/lib/models/User";
-import { canWorkOnCandidate } from "@/lib/auth/applicationAccess";
+import { canAccessCandidate } from "@/lib/auth/scope";
 import { PortalSyncError, failRun, finishRun, progress, saveSection, startRun } from "@/lib/services/portalSyncService";
 
 export const runtime = "nodejs";
@@ -24,7 +24,7 @@ export const POST = withHelperAuth(async (req, { user }) => {
 
   const login = user.role === "CANDIDATE" ? await User.findById(user.sub).select("candidateId") : null;
   const candidateId = user.role === "CANDIDATE" ? (login?.candidateId ? String(login.candidateId) : undefined) : body.candidateId;
-  if (!candidateId || !canWorkOnCandidate({ role: user.role, candidateId: login?.candidateId ? String(login.candidateId) : undefined }, candidateId)) {
+  if (!candidateId || !(await canAccessCandidate({ sub: user.sub, role: user.role, candidateId: login?.candidateId ? String(login.candidateId) : undefined }, candidateId))) {
     return NextResponse.json({ error: "candidateId is required" }, { status: 400 });
   }
 

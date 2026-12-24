@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { randomBytes } from "crypto";
 import { withAuth } from "@/lib/api/handler";
+import { assertCandidateAccess } from "@/lib/auth/scope";
 import { connectDB } from "@/lib/db/mongodb";
 import { Candidate } from "@/lib/models/Candidate";
 import { User } from "@/lib/models/User";
@@ -15,8 +16,9 @@ import { audit } from "@/lib/services/auditService";
  * Passwords are hashed on write and never stored in retrievable form, so this
  * only ever returns the login id / account metadata, never a password.
  */
-export const GET = withAuth(async (_req: NextRequest, { params }) => {
+export const GET = withAuth(async (_req: NextRequest, { params, user }) => {
   await connectDB();
+  await assertCandidateAccess(user, params.id);
   const existing = await User.findOne({ candidateId: params.id, role: "CANDIDATE", deletedAt: null });
   if (!existing) return NextResponse.json({ exists: false });
   return NextResponse.json({
@@ -38,6 +40,7 @@ export const GET = withAuth(async (_req: NextRequest, { params }) => {
  */
 export const POST = withAuth(async (req: NextRequest, { params, user: actor }) => {
   await connectDB();
+  await assertCandidateAccess(actor, params.id);
   const candidate = await Candidate.findById(params.id);
   if (!candidate) return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
 

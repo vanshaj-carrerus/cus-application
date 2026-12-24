@@ -41,7 +41,7 @@ function warningsFor(changes: Change[]): string[] {
   for (const c of changes) {
     if (c.removed.includes("users:manage")) warnings.push(`${roleLabel(c.role)}s will no longer be able to open Users & roles.`);
     if (c.removed.includes("admin:manage")) warnings.push(`${roleLabel(c.role)}s will no longer see the Admin page.`);
-    if (c.added.includes("users:manage") && c.role !== "ADMIN") warnings.push(`${roleLabel(c.role)}s will be able to invite and manage users ranked below them.`);
+    if (c.added.includes("users:manage") && c.role !== "ADMIN") warnings.push(`${roleLabel(c.role)}s will be able to manage the logins of candidates assigned to them.`);
   }
   return warnings;
 }
@@ -97,8 +97,8 @@ export function PermissionsTab({ onChanged, notify }: { onChanged: () => void; n
         </p>
       )}
       <p className="text-xs text-slate-500">
-        Permissions decide what each role can open and change. Separately, people can only manage users ranked below them: Super admin, then Admin, then
-        Recruiter and Hiring manager, then Client and Candidate.
+        Permissions decide what each role can do. Whose records they can do it to is separate: recruiters and hiring managers work on candidates assigned to them,
+        admins also on those of the recruiters and hiring managers in their departments and teams, and super admins on everyone.
       </p>
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
@@ -200,7 +200,6 @@ function RoleHeader({ role, canEdit, draft, onReset }: { role: RolePermissionsVi
       <div className="mt-0.5 font-normal">{plural(role.activeUsers, "active user")}</div>
       <div className="mt-1 flex min-h-5 flex-wrap items-center justify-center gap-1 font-normal">
         {role.role === "SUPER_ADMIN" && <span className="rounded bg-slate-900 px-1.5 py-px text-[10px] text-white">Always everything</span>}
-        {role.role === "CLIENT" && <span className="rounded bg-amber-50 px-1.5 py-px text-[10px] text-amber-700">Locked for now</span>}
         {role.customized && <span className="rounded bg-blue-50 px-1.5 py-px text-[10px] text-blue-700">Customised</span>}
         {canEdit && role.editable && !atDefaults && (
           <button type="button" onClick={onReset} className="inline-flex items-center gap-0.5 rounded px-1 text-[10px] text-slate-500 underline-offset-2 hover:text-slate-900 hover:underline">
@@ -216,13 +215,6 @@ function Cell(props: { role: RolePermissionsView; permission: Permission; canEdi
   const { role, permission, canEdit, checked, changed } = props;
   if (role.role === "SUPER_ADMIN") {
     return <Check className="mx-auto h-4 w-4 text-emerald-600" aria-label="Always" />;
-  }
-  if (!role.editable) {
-    return checked ? (
-      <Check className="mx-auto h-4 w-4 text-slate-400" aria-label="Yes, can't be changed yet" />
-    ) : (
-      <Minus className="mx-auto h-4 w-4 text-slate-300" aria-label="No, can't be changed yet" />
-    );
   }
   if (!role.grantable.includes(permission)) {
     return (

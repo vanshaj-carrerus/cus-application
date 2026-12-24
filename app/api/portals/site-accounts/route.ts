@@ -1,15 +1,15 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { withAuth } from "@/lib/api/handler";
 import { connectDB } from "@/lib/db/mongodb";
-import { canWorkOnCandidate } from "@/lib/auth/applicationAccess";
+import { canAccessCandidate } from "@/lib/auth/scope";
 import type { SessionPayload } from "@/lib/auth/session";
 import { SiteAccount } from "@/lib/models/SiteAccount";
 import { decryptSecret } from "@/lib/security/crypto";
 
 /** Staff pass candidateId; a candidate login is always pinned to its own id from the session. */
-function resolveCandidateId(user: SessionPayload, requested: unknown): string | null {
+async function resolveCandidateId(user: SessionPayload, requested: unknown): Promise<string | null> {
   const id = user.role === "CANDIDATE" ? user.candidateId : typeof requested === "string" ? requested : undefined;
-  if (!id || !canWorkOnCandidate(user, id)) return null;
+  if (!id || !(await canAccessCandidate(user, id))) return null;
   return id;
 }
 
@@ -18,7 +18,7 @@ function resolveCandidateId(user: SessionPayload, requested: unknown): string | 
  * `?reveal=<id>` returns one password, to the candidate or the staff who work on them, so it can be used by hand.
  */
 export const GET = withAuth(async (req: NextRequest, { user }) => {
-  const candidateId = resolveCandidateId(user, req.nextUrl.searchParams.get("candidateId"));
+  const candidateId = await resolveCandidateId(user, req.nextUrl.searchParams.get("candidateId"));
   if (!candidateId) return NextResponse.json({ error: "candidateId is required" }, { status: 400 });
   await connectDB();
 
@@ -33,7 +33,7 @@ export const GET = withAuth(async (req: NextRequest, { user }) => {
 }, "assist:use");
 
 export const DELETE = withAuth(async (req: NextRequest, { user }) => {
-  const candidateId = resolveCandidateId(user, req.nextUrl.searchParams.get("candidateId"));
+  const candidateId = await resolveCandidateId(user, req.nextUrl.searchParams.get("candidateId"));
   const id = req.nextUrl.searchParams.get("id");
   if (!candidateId || !id) return NextResponse.json({ error: "candidateId and id are required" }, { status: 400 });
   await connectDB();

@@ -31,7 +31,7 @@ interface CandidateFilters {
   availableWithinDays?: number;
 }
 
-export async function naturalLanguageCandidateSearch(query: string, opts: { userId?: string } = {}) {
+export async function naturalLanguageCandidateSearch(query: string, opts: { userId?: string; /** Limits the results to what this person may see (candidateFilter). */ within: Record<string, unknown> }) {
   await connectDB();
 
   const filters = await AiApiAdapter.structuredOutput<CandidateFilters>(
@@ -55,7 +55,7 @@ export async function naturalLanguageCandidateSearch(query: string, opts: { user
     mongoFilter.careerLevel = new RegExp(filters.careerLevel, "i");
   }
 
-  const candidates = await Candidate.find(mongoFilter).limit(50).sort({ updatedAt: -1 });
+  const candidates = await Candidate.find({ $and: [mongoFilter, opts.within] }).limit(50).sort({ updatedAt: -1 });
 
   await logAiAction({
     userId: opts.userId,

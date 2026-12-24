@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Mail, Link2, Search, UserRound } from "lucide-react";
 import type { Role } from "@/lib/models/enums";
 import { ROLE_INFO, invitableRoles, roleLabel } from "@/lib/auth/roles";
+import type { OrgView } from "@/lib/services/orgService";
 import type { CandidateOption } from "@/lib/services/userAdminService";
 import type { DeliveryResult, InviteRow } from "@/lib/services/inviteService";
 import { Button } from "@/components/ui/button";
@@ -13,10 +14,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { ErrorLine, FieldLabel, api, useDebounced, type Me } from "./shared";
+import { NO_UNITS, UnitPicker } from "./unit-picker";
 
 export type InviteResult = DeliveryResult & { invite: InviteRow };
 
 export function InviteDialog(props: {
+  org: OrgView | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   me: Me;
@@ -26,13 +29,13 @@ export function InviteDialog(props: {
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent className="max-w-lg">
-        <InviteForm me={props.me} mailConfigured={props.mailConfigured} onCancel={() => props.onOpenChange(false)} onDone={props.onInvited} />
+        <InviteForm org={props.org} me={props.me} mailConfigured={props.mailConfigured} onCancel={() => props.onOpenChange(false)} onDone={props.onInvited} />
       </DialogContent>
     </Dialog>
   );
 }
 
-function InviteForm({ me, mailConfigured, onCancel, onDone }: { me: Me; mailConfigured: boolean; onCancel: () => void; onDone: (r: InviteResult) => void }) {
+function InviteForm({ org, me, mailConfigured, onCancel, onDone }: { org: OrgView | null; me: Me; mailConfigured: boolean; onCancel: () => void; onDone: (r: InviteResult) => void }) {
   const roles = invitableRoles(me.role);
   const [role, setRole] = useState<Role | undefined>(roles.includes("RECRUITER") ? "RECRUITER" : roles[0]);
   const [email, setEmail] = useState("");
@@ -40,9 +43,14 @@ function InviteForm({ me, mailConfigured, onCancel, onDone }: { me: Me; mailConf
   const [message, setMessage] = useState("");
   const [delivery, setDelivery] = useState<"email" | "link">(mailConfigured ? "email" : "link");
   const [candidate, setCandidate] = useState<CandidateOption | null>(null);
+  const [units, setUnits] = useState(NO_UNITS);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isCandidate = role === "CANDIDATE";
+  const placed = !isCandidate && role !== "SUPER_ADMIN";
+  /** Admins place whoever they invite in something they handle; super admins may do it later. */
+  const mustPlace = placed && me.role !== "SUPER_ADMIN";
+  const noArea = mustPlace && org?.departments.length === 0;
 
   if (!role) {
     return (
@@ -63,6 +71,7 @@ function InviteForm({ me, mailConfigured, onCancel, onDone }: { me: Me; mailConf
     setError(null);
     if (isCandidate && !candidate) return setError("Pick the candidate this login is for.");
     if (isCandidate && !email.trim() && !candidate?.email) return setError("This candidate has no email on file. Enter the address to send the invite to.");
+    if (mustPlace && !units.departmentIds.length && !units.teamIds.length) return setError("Pick at least one department or team.");
     setBusy(true);
     try {
       const result = await api<InviteResult>("/api/invites", {
@@ -71,6 +80,7 @@ function InviteForm({ me, mailConfigured, onCancel, onDone }: { me: Me; mailConf
           email: email.trim() || undefined,
           name: isCandidate ? undefined : name.trim() || undefined,
           candidateId: isCandidate ? candidate?.id : undefined,
+          units: placed ? units : undefined,
           message: delivery === "email" ? message.trim() || undefined : undefined,
           delivery,
         },
@@ -142,6 +152,9 @@ function InviteForm({ me, mailConfigured, onCancel, onDone }: { me: Me; mailConf
         </div>
       )}
 
+      {placed && org && !noArea && (org.departments.length > 0) && <UnitPicker departments={org.departments} role={role} value={units} onChange={setUnits} />}
+      {noArea && <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">You don&apos;t handle any department or team yet, so you can only invite candidates. Ask a super admin to give you one.</p>}
+
       <fieldset>
         <legend className="mb-1 text-xs font-medium text-slate-600">How to send it</legend>
         <div className="grid gap-2 sm:grid-cols-2">
@@ -177,7 +190,7 @@ function InviteForm({ me, mailConfigured, onCancel, onDone }: { me: Me; mailConf
         <Button type="button" variant="outline" onClick={onCancel} disabled={busy}>
           Cancel
         </Button>
-        <Button type="submit" disabled={busy}>
+        <Button type="submit" disabled={busy || noArea}>
           {busy ? "Inviting…" : delivery === "email" ? "Send invite" : "Create invite link"}
         </Button>
       </DialogFooter>

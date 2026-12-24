@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { withHelperAuth } from "@/lib/api/helperAuth";
+import { canAccessCandidate } from "@/lib/auth/scope";
 import { connectDB } from "@/lib/db/mongodb";
 import { Application } from "@/lib/models/Application";
 import { ApplicationAttempt } from "@/lib/models/ApplicationAttempt";
@@ -15,6 +16,11 @@ export const maxDuration = 60;
  */
 export const POST = withHelperAuth(async (_req, { params, user }) => {
   await connectDB();
+  // Whoever clicked Apply may have been taken off the candidate since. (A candidate login only ever requests its own.)
+  const target = await Application.findById(params.id).select("candidateId");
+  if (target && user.role !== "CANDIDATE" && !(await canAccessCandidate(user, target.candidateId))) {
+    return NextResponse.json({ error: "You're no longer assigned to this candidate." }, { status: 403 });
+  }
   const claimed = await Application.findOneAndUpdate(
     { _id: params.id, automationStatus: "APPLY_REQUESTED", "assist.requestedBy": user.sub },
     { $set: { automationStatus: "IN_PROGRESS", "assist.claimedAt": new Date() } },

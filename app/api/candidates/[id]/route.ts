@@ -10,17 +10,23 @@ import { User } from "@/lib/models/User";
 import { Invite } from "@/lib/models/Invite";
 import { forgetSessionUser } from "@/lib/auth/current-user";
 import { deleteStoredFile } from "@/lib/storage/fileStorage";
+import { assertCandidateAccess } from "@/lib/auth/scope";
 
-export const GET = withAuth(async (_req: NextRequest, { params }) => {
+export const GET = withAuth(async (_req: NextRequest, { params, user }) => {
   await connectDB();
+  await assertCandidateAccess(user, params.id);
   const candidate = await Candidate.findById(params.id);
   if (!candidate) return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
   return NextResponse.json({ candidate });
 }, "candidates:read");
 
-export const PATCH = withAuth(async (req: NextRequest, { params }) => {
+export const PATCH = withAuth(async (req: NextRequest, { params, user }) => {
   await connectDB();
-  const body = await req.json();
+  await assertCandidateAccess(user, params.id);
+  // Plain fields only, and never who is assigned: that has its own rules (/assignees).
+  const { _id, assigneeIds, assignedRecruiterId, ...fields } = await req.json();
+  void [_id, assigneeIds, assignedRecruiterId];
+  const body = Object.fromEntries(Object.entries(fields).filter(([key]) => !/^\$|^(_id|assigneeIds|assignedRecruiterId)(\.|$)/.test(key)));
   const candidate = await Candidate.findByIdAndUpdate(params.id, { $set: body }, { new: true });
   if (!candidate) return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
   return NextResponse.json({ candidate });
@@ -32,8 +38,9 @@ export const PATCH = withAuth(async (req: NextRequest, { params }) => {
  * stored files, the auto-apply profile, and the
  * portal login account. Nothing here is meaningful once the candidate is gone.
  */
-export const DELETE = withAuth(async (_req: NextRequest, { params }) => {
+export const DELETE = withAuth(async (_req: NextRequest, { params, user }) => {
   await connectDB();
+  await assertCandidateAccess(user, params.id);
   const candidate = await Candidate.findById(params.id);
   if (!candidate) return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
 

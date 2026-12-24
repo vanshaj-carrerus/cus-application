@@ -15,16 +15,15 @@ export interface RoleInfo {
   description: string;
   /** Higher outranks lower. People manage only users ranked below them; super admins manage everyone. */
   rank: number;
-  /** Staff work inside the company. Candidate and client logins come from outside and must only ever see their own records. */
+  /** Staff work inside the company. Candidate logins come from outside and must only ever see their own records. */
   staff: boolean;
 }
 
 export const ROLE_INFO: Record<Role, RoleInfo> = {
   SUPER_ADMIN: { label: "Super admin", description: "Everything, including roles and permissions. Can't be restricted.", rank: 100, staff: true },
-  ADMIN: { label: "Admin", description: "Runs the workspace: manages users and sees all data.", rank: 80, staff: true },
-  RECRUITER: { label: "Recruiter", description: "Works with candidates, jobs and applications.", rank: 50, staff: true },
-  HIRING_MANAGER: { label: "Hiring manager", description: "Reviews candidates and their applications.", rank: 50, staff: true },
-  CLIENT: { label: "Client", description: "Client company login. Not available yet: client data separation isn't built.", rank: 20, staff: false },
+  ADMIN: { label: "Admin", description: "Runs the departments and teams they're given: their people, and the candidates assigned to them.", rank: 80, staff: true },
+  RECRUITER: { label: "Recruiter", description: "Works on the candidates assigned to them: jobs, resumes and applications.", rank: 50, staff: true },
+  HIRING_MANAGER: { label: "Hiring manager", description: "Reviews the candidates assigned to them and their applications.", rank: 50, staff: true },
   CANDIDATE: { label: "Candidate", description: "Signs in to the candidate portal to follow and run their own applications.", rank: 10, staff: false },
 };
 
@@ -32,7 +31,7 @@ export const STAFF_ROLES: Role[] = ROLES.filter((r) => ROLE_INFO[r].staff);
 export const roleLabel = (role: Role) => ROLE_INFO[role]?.label ?? role;
 export const rankOf = (role: Role) => ROLE_INFO[role]?.rank ?? 0;
 
-export const PERMISSION_GROUPS = ["Jobs", "Candidates", "Applications", "Resumes", "Insights", "Clients", "Administration"] as const;
+export const PERMISSION_GROUPS = ["Jobs", "Candidates", "Applications", "Resumes", "Insights", "Administration"] as const;
 
 export interface PermissionInfo {
   group: (typeof PERMISSION_GROUPS)[number];
@@ -46,11 +45,11 @@ export const PERMISSION_INFO: Record<Permission, PermissionInfo> = {
   "jobs:read": { group: "Jobs", label: "View jobs", description: "See the job list and job details.", inUse: true },
   "jobs:write": { group: "Jobs", label: "Edit jobs", description: "Add and change jobs and run AI job analysis.", inUse: true },
   "jobs:sync": { group: "Jobs", label: "Import jobs", description: "Pull new jobs from the job feed.", inUse: true },
-  "candidates:read": { group: "Candidates", label: "View candidates", description: "See every candidate's profile and saved answers, and use AI search.", inUse: true },
+  "candidates:read": { group: "Candidates", label: "View candidates", description: "See profiles and saved answers of the candidates they may work on, and use AI search.", inUse: true },
   "candidates:write": { group: "Candidates", label: "Edit candidates", description: "Add, change and delete candidates, upload resumes and set up candidate portal logins.", inUse: true },
   "matching:read": { group: "Candidates", label: "View job matches", description: "See candidate-to-job match scores.", inUse: false },
   "matching:write": { group: "Candidates", label: "Run matching", description: "Create and change job matches.", inUse: false },
-  "applications:read": { group: "Applications", label: "View applications", description: "See applications and their attempts. Candidates only ever see their own.", inUse: true },
+  "applications:read": { group: "Applications", label: "View applications", description: "See applications and their attempts, for the candidates they may work on. Candidates only ever see their own.", inUse: true },
   "applications:write": { group: "Applications", label: "Edit applications", description: "Create, change and delete applications.", inUse: true },
   "applications:approve": { group: "Applications", label: "Approve applications", description: "Approve applications before they go out.", inUse: false },
   "assist:use": { group: "Applications", label: "Apply with the extensions", description: "Find jobs, prepare resumes and apply through the browser extensions. Candidates only for themselves.", inUse: true },
@@ -59,17 +58,15 @@ export const PERMISSION_INFO: Record<Permission, PermissionInfo> = {
   "resumes:write": { group: "Resumes", label: "Edit resumes", description: "Tailor resumes, write cover letters and run resume analysis.", inUse: true },
   "analytics:read": { group: "Insights", label: "View analytics", description: "See analytics and AI insights.", inUse: true },
   "ai:copilot": { group: "Insights", label: "AI copilot", description: "Use the AI copilot.", inUse: false },
-  "clients:read": { group: "Clients", label: "View clients", description: "See client companies.", inUse: false },
-  "clients:write": { group: "Clients", label: "Edit clients", description: "Manage client companies.", inUse: false },
   "admin:manage": { group: "Administration", label: "System admin", description: "Open the Admin page: system health and AI usage.", inUse: true },
-  "users:manage": { group: "Administration", label: "Manage users", description: "Invite people and edit, deactivate or delete users ranked below them.", inUse: true },
+  "users:manage": { group: "Administration", label: "Manage users", description: "Invite people and edit, deactivate or delete users. Admins: only recruiters and hiring managers in their departments and teams.", inUse: true },
 };
 
 /** Permissions whose screens already limit a candidate to their own records. Any other one would show a candidate login everyone's data. */
 export const CANDIDATE_GRANTABLE: readonly Permission[] = ["applications:read", "assist:use"];
 
-/** Super admins always have everything; client logins keep their defaults until client data separation exists. */
-export const isRoleEditable = (role: Role) => role !== "SUPER_ADMIN" && role !== "CLIENT";
+/** Super admins always have everything, so their permissions can't be edited. */
+export const isRoleEditable = (role: Role) => role !== "SUPER_ADMIN";
 
 export function canGrant(role: Role, permission: Permission): boolean {
   if (!isRoleEditable(role)) return false;
@@ -115,10 +112,10 @@ export function overrideFor(role: Role, wanted: readonly Permission[]): { added:
 /** Whether someone with the `actor` role may manage (edit, deactivate, delete, reset) a user with the `target` role. */
 export const outranks = (actor: Role, target: Role) => actor === "SUPER_ADMIN" || rankOf(actor) > rankOf(target);
 
-/** Roles someone may invite people as. Client logins stay off until client data separation exists. */
-export const invitableRoles = (actor: Role): Role[] => ROLES.filter((r) => r !== "CLIENT" && outranks(actor, r));
+/** Roles someone may invite people as. */
+export const invitableRoles = (actor: Role): Role[] => ROLES.filter((r) => outranks(actor, r));
 
-/** Roles `actor` may move a user with the `current` role to. Candidate and client logins keep their role: they're tied to their records. */
+/** Roles `actor` may move a user with the `current` role to. Candidate logins keep their role: they're tied to their candidate record. */
 export function roleChangeOptions(actor: Role, current: Role): Role[] {
   if (!ROLE_INFO[current]?.staff || !outranks(actor, current)) return [];
   return STAFF_ROLES.filter((r) => outranks(actor, r));

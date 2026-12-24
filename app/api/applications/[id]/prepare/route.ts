@@ -3,7 +3,7 @@ import { withAuth } from "@/lib/api/handler";
 import { connectDB } from "@/lib/db/mongodb";
 import { Application } from "@/lib/models/Application";
 import { tailorApplicationForJob } from "@/lib/services/resumeTailorService";
-import { canWorkOnCandidate } from "@/lib/auth/applicationAccess";
+import { canAccessCandidate } from "@/lib/auth/scope";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -12,7 +12,7 @@ export const maxDuration = 120;
 export const POST = withAuth(async (_req: NextRequest, { params, user }) => {
   await connectDB();
   const application = await Application.findById(params.id).select("automationStatus status candidateId");
-  if (!application || !canWorkOnCandidate(user, application.candidateId)) return NextResponse.json({ error: "Application not found" }, { status: 404 });
+  if (!application || !(await canAccessCandidate(user, application.candidateId))) return NextResponse.json({ error: "Application not found" }, { status: 404 });
   if (application.automationStatus === "IN_PROGRESS" || application.automationStatus === "APPLY_REQUESTED" || application.status === "APPLIED") {
     return NextResponse.json({ error: "This application is already being worked on or submitted" }, { status: 409 });
   }

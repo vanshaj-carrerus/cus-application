@@ -115,6 +115,7 @@ export function InvitesTab(props: {
                       </td>
                       <td className="px-3 py-2.5">
                         <RoleBadge role={inv.role} />
+                        {inv.units.length > 0 && <div className="mt-0.5 text-[11px] text-slate-500">{inv.units.map((u) => u.label).join(", ")}</div>}
                       </td>
                       <td className="px-3 py-2.5">
                         <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-medium ${STATUS_STYLE[inv.status].className}`}>{STATUS_STYLE[inv.status].label}</span>

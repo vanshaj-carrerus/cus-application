@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { withAuth } from "@/lib/api/handler";
 import { connectDB } from "@/lib/db/mongodb";
-import { canWorkOnCandidate } from "@/lib/auth/applicationAccess";
+import { canAccessCandidate } from "@/lib/auth/scope";
 import { AgentRun } from "@/lib/models/AgentRun";
 import { Application } from "@/lib/models/Application";
 import { Job } from "@/lib/models/Job";
@@ -15,7 +15,7 @@ const candidateOf = (req: NextRequest, user: { role: string; candidateId?: strin
 export const GET = withAuth(async (req, { user }) => {
   await connectDB();
   const candidateId = candidateOf(req, user);
-  if (!candidateId || !canWorkOnCandidate(user, candidateId)) return NextResponse.json({ error: "candidateId is required" }, { status: 400 });
+  if (!candidateId || !(await canAccessCandidate(user, candidateId))) return NextResponse.json({ error: "candidateId is required" }, { status: 400 });
 
   const run = await AgentRun.findOne({ candidateId }).sort({ startedAt: -1 }).lean();
   const apps = await Application.find({ candidateId, status: "APPLIED" }).sort({ appliedAt: -1 }).limit(30).select("jobId appliedAt applicationProofScreenshot confirmationData").lean();
@@ -35,7 +35,7 @@ export const POST = withAuth(async (req, { user }) => {
   await connectDB();
   const body = (await req.json().catch(() => null)) as { candidateId?: string; action?: string } | null;
   const candidateId = candidateOf(req, user, body?.candidateId);
-  if (!candidateId || !canWorkOnCandidate(user, candidateId) || body?.action !== "stop") return NextResponse.json({ error: "Bad request" }, { status: 400 });
+  if (!candidateId || !(await canAccessCandidate(user, candidateId)) || body?.action !== "stop") return NextResponse.json({ error: "Bad request" }, { status: 400 });
   await AgentRun.updateMany({ candidateId, state: { $in: ["RUNNING", "PAUSED"] } }, { $set: { stopRequested: true, message: "Stopping after the current job…" } });
   return NextResponse.json({ ok: true });
 }, "assist:use");

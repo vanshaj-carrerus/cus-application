@@ -12,8 +12,10 @@ import { EMAIL_PATTERN, invitableRoles, inviteStatus, outranks, passwordProblem,
 import { hashLinkToken, newLinkToken } from "@/lib/security/tokens";
 import { isMailConfigured, sendMail } from "@/lib/email/mailer";
 import { inviteEmail, passwordResetEmail } from "@/lib/email/templates";
+import { canAccessCandidate, inviteFilter, type ScopeUser } from "@/lib/auth/scope";
 import { audit } from "./auditService";
-import { assertMayManageUsers, type Actor } from "./userAdminService";
+import { checkUnits, unitLabels, unitsStillGrantable, type UnitIds, type UnitRef } from "./orgService";
+import { assertMayManageUsers, loadUser, type Actor } from "./userAdminService";
 
 /**
  * Invitations and password-reset links. Each link is a one-time token whose SHA-256 hash is stored (Invite). Links go out by
@@ -44,6 +46,7 @@ export interface InviteRow {
   status: InviteStatus;
   candidate: { id: string; name: string } | null;
   invitedBy: { id: string; name: string } | null;
+  units: UnitRef[];
   createdAt: string;
   expiresAt: string;
   lastSentAt: string | null;
@@ -62,7 +65,9 @@ const article = (word: string) => (/^[aeiou]/i.test(word) ? "an" : "a");
 
 type LeanInvite = Omit<IInvite, "candidateId" | "invitedBy"> & { _id: Types.ObjectId; candidateId?: unknown; invitedBy?: unknown };
 
-function toRow(i: LeanInvite, now: number): InviteRow {
+type Labels = Awaited<ReturnType<typeof unitLabels>>;
+
+function toRow(i: LeanInvite, now: number, labels: Labels): InviteRow {
   return {
     id: String(i._id),
     email: i.email,
@@ -71,6 +76,7 @@ function toRow(i: LeanInvite, now: number): InviteRow {
     status: inviteStatus(i, now),
     candidate: refOf(i.candidateId),
     invitedBy: refOf(i.invitedBy),
+    units: labels(i),
     createdAt: iso(i.createdAt) ?? "",
     expiresAt: iso(i.expiresAt) ?? "",
     lastSentAt: iso(i.lastSentAt),
@@ -84,17 +90,21 @@ function toRow(i: LeanInvite, now: number): InviteRow {
 async function inviteRow(id: Types.ObjectId | string): Promise<InviteRow> {
   const i = await Invite.findById(id).populate("candidateId", "name").populate("invitedBy", "name").lean<LeanInvite>();
   if (!i) throw new HttpError(404, "Invite not found.");
-  return toRow(i, Date.now());
+  return toRow(i, Date.now(), await unitLabels());
 }
 
+const scopeOf = (actor: Actor): ScopeUser => ({ sub: actor.id, role: actor.role });
+
 /** Open invites (waiting or expired: both can be resent), or every invite. Password-reset links aren't listed here. */
-export async function listInvites(opts: { status?: string }): Promise<InviteRow[]> {
+export async function listInvites(viewer: ScopeUser, opts: { status?: string }): Promise<InviteRow[]> {
   await connectDB();
   const filter: Record<string, unknown> = { kind: "INVITE" };
   if (opts.status !== "all") Object.assign(filter, { acceptedAt: null, revokedAt: null });
+  filter.$and = [await inviteFilter(viewer)];
   const rows = await Invite.find(filter).sort({ createdAt: -1 }).limit(200).populate("candidateId", "name").populate("invitedBy", "name").lean<LeanInvite[]>();
   const now = Date.now();
-  return rows.map((r) => toRow(r, now));
+  const labels = await unitLabels();
+  return rows.map((r) => toRow(r, now, labels));
 }
 
 const linkFor = (baseUrl: string, token: string) => `${baseUrl}/accept-invite?token=${encodeURIComponent(token)}`;
@@ -124,13 +134,12 @@ async function deliver(invite: IInvite, token: string, opts: { baseUrl: string; 
 }
 
 function assertCanInviteAs(actor: Actor, role: Role) {
-  if (role === "CLIENT") throw new HttpError(400, "Client logins aren't available yet: client data separation isn't built.");
   if (!invitableRoles(actor.role).includes(role)) throw new HttpError(403, `You can't invite people as ${article(roleLabel(role))} ${roleLabel(role)}.`);
 }
 
 export async function createInvite(
   actor: Actor,
-  input: { email?: string; name?: string; role: Role; candidateId?: string; message?: string; delivery: Delivery },
+  input: { email?: string; name?: string; role: Role; candidateId?: string; units?: UnitIds; message?: string; delivery: Delivery },
   baseUrl: string
 ): Promise<DeliveryResult & { invite: InviteRow }> {
   await connectDB();
@@ -144,7 +153,7 @@ export async function createInvite(
   if (input.role === "CANDIDATE") {
     if (!input.candidateId || !Types.ObjectId.isValid(input.candidateId)) throw new HttpError(400, "Pick the candidate this login is for.");
     const candidate = await Candidate.findById(input.candidateId).select("name email").lean<{ _id: Types.ObjectId; name: string; email?: string }>();
-    if (!candidate) throw new HttpError(404, "That candidate no longer exists.");
+    if (!candidate || !(await canAccessCandidate(scopeOf(actor), candidate._id))) throw new HttpError(404, "That candidate no longer exists.");
     const login = await User.findOne({ role: "CANDIDATE", candidateId: candidate._id, ...LIVE }).select("email").lean<{ email: string }>();
     if (login) throw new HttpError(409, `${candidate.name} already has a portal login (${login.email}).`);
     candidateId = candidate._id;
@@ -154,13 +163,18 @@ export async function createInvite(
     throw new HttpError(400, "Only candidate logins are linked to a candidate record.");
   }
 
+  const units = await checkUnits(actor, input.role, input.units ?? { departmentIds: [], teamIds: [] });
+
   if (!EMAIL_PATTERN.test(email)) throw new HttpError(400, "Enter a valid email address.");
   const existing = await User.findOne({ email, ...LIVE }).select("isActive").lean<{ isActive?: boolean }>();
   if (existing) {
     throw new HttpError(409, existing.isActive === false ? `${email} has an account that's deactivated. Reactivate it on the Users tab instead.` : `${email} already has an account.`);
   }
 
-  // One open invite per address: a new one replaces the old (its link stops working).
+  // One open invite per address: a new one replaces the old (its link stops working), unless it's someone else's to manage.
+  const openForEmail = { kind: "INVITE" as const, email, acceptedAt: null, revokedAt: null };
+  const [all, mine] = await Promise.all([Invite.countDocuments({ ...openForEmail, expiresAt: { $gt: new Date() } }), Invite.countDocuments({ $and: [{ ...openForEmail, expiresAt: { $gt: new Date() } }, await inviteFilter(scopeOf(actor))] })]);
+  if (mine < all) throw new HttpError(409, `${email} already has an open invite from another department. Ask a super admin.`);
   const replaced = await Invite.updateMany({ kind: "INVITE", email, acceptedAt: null, revokedAt: null }, { $set: { revokedAt: new Date(), revokedBy: actor.id } });
 
   const token = newLinkToken();
@@ -170,6 +184,7 @@ export async function createInvite(
     name: name || undefined,
     role: input.role,
     candidateId,
+    ...units,
     tokenHash: hashLinkToken(token),
     message: input.message?.trim() || undefined,
     invitedBy: actor.id,
@@ -189,9 +204,9 @@ export async function createInvite(
   return { ...result, invite: await inviteRow(invite._id) };
 }
 
-async function loadOpenInvite(id: string): Promise<IInvite> {
+async function loadOpenInvite(actor: Actor, id: string): Promise<IInvite> {
   if (!Types.ObjectId.isValid(id)) throw new HttpError(404, "Invite not found.");
-  const invite = await Invite.findOne({ _id: id, kind: "INVITE" });
+  const invite = await Invite.findOne({ $and: [{ _id: id, kind: "INVITE" }, await inviteFilter(scopeOf(actor))] });
   if (!invite) throw new HttpError(404, "Invite not found.");
   if (invite.acceptedAt) throw new HttpError(409, "This invite was already accepted.");
   if (invite.revokedAt) throw new HttpError(409, "This invite was cancelled. Send a new one instead.");
@@ -202,7 +217,7 @@ async function loadOpenInvite(id: string): Promise<IInvite> {
 export async function resendInvite(actor: Actor, id: string, delivery: Delivery, baseUrl: string): Promise<DeliveryResult & { invite: InviteRow }> {
   await connectDB();
   await assertMayManageUsers(actor);
-  const invite = await loadOpenInvite(id);
+  const invite = await loadOpenInvite(actor, id);
   assertCanInviteAs(actor, invite.role);
   if (await User.exists({ email: invite.email, ...LIVE })) throw new HttpError(409, `${invite.email} already has an account.`);
   if (invite.role === "CANDIDATE") {
@@ -230,7 +245,7 @@ export async function resendInvite(actor: Actor, id: string, delivery: Delivery,
 export async function revokeInvite(actor: Actor, id: string): Promise<InviteRow> {
   await connectDB();
   await assertMayManageUsers(actor);
-  const invite = await loadOpenInvite(id);
+  const invite = await loadOpenInvite(actor, id);
   if (!outranks(actor.role, invite.role)) throw new HttpError(403, `You can't cancel invites for the ${roleLabel(invite.role)} role.`);
   invite.revokedAt = new Date();
   invite.revokedBy = new Types.ObjectId(actor.id);
@@ -243,9 +258,7 @@ export async function revokeInvite(actor: Actor, id: string): Promise<InviteRow>
 export async function createPasswordReset(actor: Actor, userId: string, delivery: Delivery, baseUrl: string): Promise<DeliveryResult> {
   await connectDB();
   await assertMayManageUsers(actor);
-  if (!Types.ObjectId.isValid(userId)) throw new HttpError(404, "User not found.");
-  const user = await User.findOne({ _id: userId, ...LIVE }).select("name email role isActive").lean<{ _id: Types.ObjectId; name: string; email: string; role: Role; isActive?: boolean }>();
-  if (!user) throw new HttpError(404, "User not found. They may have been deleted.");
+  const user = await loadUser(actor, userId);
   if (String(user._id) === actor.id) throw new HttpError(403, "You can't send yourself a reset link from here.");
   if (!outranks(actor.role, user.role)) throw new HttpError(403, `You can't reset the password of a ${roleLabel(user.role)}.`);
   if (user.isActive === false) throw new HttpError(409, `${user.name} is deactivated. Reactivate them first.`);
@@ -399,6 +412,13 @@ async function createInvitedAccount(invite: IInvite, input: { name?: string; pas
     fallbackName ||= candidate.name;
   }
 
+  // Only units that still exist and that the sender still handles. An admin's invite that has none left would create an
+  // account outside their area, so it stops working.
+  const units = await unitsStillGrantable({ id: String(invite.invitedBy), role: inviter.role }, { departmentIds: (invite.departmentIds ?? []).map(String), teamIds: (invite.teamIds ?? []).map(String) });
+  if (inviter.role !== "SUPER_ADMIN" && invite.role !== "CANDIDATE" && !units.departmentIds.length && !units.teamIds.length) {
+    throw new HttpError(410, "This invite is no longer valid because its department or team changed. Ask for a new invite.");
+  }
+
   const name = (input.name?.trim() || fallbackName || invite.email.split("@")[0]).slice(0, 100);
   let user;
   try {
@@ -408,6 +428,7 @@ async function createInvitedAccount(invite: IInvite, input: { name?: string; pas
       passwordHash: await hashPassword(input.password),
       role: invite.role,
       candidateId,
+      ...units,
       invitedBy: invite.invitedBy,
       isActive: true,
       tokenVersion: 0,

@@ -12,6 +12,7 @@ import Link from "next/link";
 import { JOB_BOARDS } from "@/lib/models/enums";
 import { ApplicationDetailsCard } from "@/components/shared/application-details-card";
 import { SavedAnswersPanel } from "@/components/shared/saved-answers-panel";
+import { AssigneesCard } from "@/components/shared/assignees-card";
 import { CandidateApplyPanel } from "@/components/shared/candidate-apply-panel";
 
 interface CandidateDetail {
@@ -28,7 +29,6 @@ interface CandidateDetail {
   preferredRoles: string[];
   preferredLocations: string[];
   resumeText?: string;
-  assignedRecruiterId?: string;
   experience: ExperienceRow[];
   education: EducationRow[];
   status: string;
@@ -395,6 +395,8 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
           </Button>
         </div>
       </div>
+
+      <AssigneesCard candidateId={id} candidateName={candidate.name} />
 
       <CandidateApplyPanel candidateId={id} />
 
@@ -804,9 +806,6 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
           {ingestMessage && <p className="text-xs text-slate-500">{ingestMessage}</p>}
           {!candidate.resumeText && profile.enabled && (
             <p className="text-xs text-amber-600">Note: this candidate has no resume text on file — tailoring will fail without one. Upload a resume first.</p>
-          )}
-          {!candidate.assignedRecruiterId && (
-            <p className="text-xs text-amber-600">Note: ingestion silently skips candidates with no assigned recruiter.</p>
           )}
         </CardContent>
       </Card>

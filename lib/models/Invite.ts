@@ -16,6 +16,9 @@ export interface IInvite extends Document {
   role: Role;
   /** INVITE with role CANDIDATE: the candidate record the new login belongs to. */
   candidateId?: Types.ObjectId;
+  /** Staff invites: the departments and teams the new account is placed in. */
+  departmentIds: Types.ObjectId[];
+  teamIds: Types.ObjectId[];
   /** PASSWORD_RESET: whose password. */
   userId?: Types.ObjectId;
   tokenHash: string;
@@ -40,6 +43,8 @@ const InviteSchema = new Schema<IInvite>(
     name: { type: String, trim: true },
     role: { type: String, enum: ROLES, required: true },
     candidateId: { type: Schema.Types.ObjectId, ref: "Candidate" },
+    departmentIds: { type: [{ type: Schema.Types.ObjectId, ref: "Department" }], default: [] },
+    teamIds: { type: [{ type: Schema.Types.ObjectId, ref: "Team" }], default: [] },
     userId: { type: Schema.Types.ObjectId, ref: "User" },
     tokenHash: { type: String, required: true, unique: true },
     message: String,
