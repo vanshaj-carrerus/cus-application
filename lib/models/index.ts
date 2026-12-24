@@ -21,3 +21,6 @@ export * from "./ApplicationAttempt";
 export * from "./PortalConnection";
 export * from "./PortalSnapshot";
 export * from "./PortalJobClaim";
+export * from "./Invite";
+export * from "./RolePermission";
+export * from "./HelperToken";

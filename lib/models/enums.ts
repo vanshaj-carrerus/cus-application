@@ -154,8 +154,9 @@ export type AttemptStatus = (typeof ATTEMPT_STATUSES)[number];
 export const OWNER_TYPES = ["USER", "CANDIDATE"] as const;
 export type OwnerType = (typeof OWNER_TYPES)[number];
 
-// Permission matrix: which roles can perform which actions.
-// Used by lib/auth/rbac.ts as the single source of truth.
+// Default permission matrix: which roles can perform which actions.
+// Admins can change it in Users & roles → Roles & permissions; the changes are stored as overrides
+// (RolePermission) on top of these defaults, and lib/auth/rbac.ts applies them.
 export const PERMISSIONS = {
   "jobs:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER", "CLIENT"],
   "jobs:write": ["SUPER_ADMIN", "ADMIN", "RECRUITER"],
@@ -172,6 +173,8 @@ export const PERMISSIONS = {
   "analytics:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER", "CLIENT"],
   "ai:copilot": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER"],
   "admin:manage": ["SUPER_ADMIN", "ADMIN"],
+  // Invite, edit, deactivate and delete users. Whom a person may manage also depends on rank (lib/auth/roles.ts).
+  "users:manage": ["SUPER_ADMIN", "ADMIN"],
   "clients:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER"],
   "clients:write": ["SUPER_ADMIN", "ADMIN"],
   "autoapply:manage": ["SUPER_ADMIN", "ADMIN", "RECRUITER"],

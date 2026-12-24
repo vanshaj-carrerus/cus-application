@@ -7,6 +7,8 @@ export interface IAuditLog extends Document {
   entityId?: Types.ObjectId;
   before?: Record<string, unknown>;
   after?: Record<string, unknown>;
+  /** One readable line for the activity feed, written when it happens (names can change later). */
+  summary?: string;
   ip?: string;
   createdAt: Date;
 }
@@ -19,6 +21,7 @@ const AuditLogSchema = new Schema<IAuditLog>(
     entityId: Schema.Types.ObjectId,
     before: { type: Schema.Types.Mixed },
     after: { type: Schema.Types.Mixed },
+    summary: String,
     ip: String,
   },
   { timestamps: { createdAt: true, updatedAt: false } }
@@ -26,5 +29,6 @@ const AuditLogSchema = new Schema<IAuditLog>(
 
 AuditLogSchema.index({ entityType: 1, entityId: 1 });
 AuditLogSchema.index({ userId: 1, createdAt: -1 });
+AuditLogSchema.index({ entityType: 1, createdAt: -1 });
 
 export const AuditLog: Model<IAuditLog> = models.AuditLog || model<IAuditLog>("AuditLog", AuditLogSchema);

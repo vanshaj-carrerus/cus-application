@@ -30,7 +30,10 @@ function LoginForm() {
         return;
       }
       const fallback = data.user?.role === "CANDIDATE" ? "/portal" : "/dashboard";
-      router.push(searchParams.get("next") ?? fallback);
+      // Only a path on this site: "//other.site" or a full URL in ?next= would send people somewhere else after signing in.
+      const next = searchParams.get("next");
+      const safeNext = next && next.startsWith("/") && !next.startsWith("//") && !next.startsWith("/\\") ? next : null;
+      router.push(safeNext ?? fallback);
       router.refresh();
     } finally {
       setLoading(false);

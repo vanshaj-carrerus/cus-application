@@ -11,6 +11,15 @@ export interface IUser extends Document {
   isActive: boolean;
   lastLoginAt?: Date;
   candidateId?: Types.ObjectId; // set when role === "CANDIDATE"; links the login to their Candidate record
+  /** Part of every session token. Raising it signs the user out everywhere (deactivation, password reset, "sign out of all devices"). */
+  tokenVersion: number;
+  invitedBy?: Types.ObjectId;
+  deactivatedAt?: Date;
+  /**
+   * Set when an admin deletes the user. The record stays, with its email replaced and its password scrambled, so past
+   * applications and logs still show who did what; deleted users never appear in lists and can't sign in.
+   */
+  deletedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -26,10 +35,15 @@ const UserSchema = new Schema<IUser>(
     isActive: { type: Boolean, default: true },
     lastLoginAt: Date,
     candidateId: { type: Schema.Types.ObjectId, ref: "Candidate" },
+    tokenVersion: { type: Number, default: 0 },
+    invitedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    deactivatedAt: Date,
+    deletedAt: Date,
   },
   { timestamps: true }
 );
 
 UserSchema.index({ role: 1 });
+UserSchema.index({ candidateId: 1 }, { sparse: true });
 
 export const User: Model<IUser> = models.User || model<IUser>("User", UserSchema);

@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { connectDB } from "@/lib/db/mongodb";
 import { User } from "@/lib/models/User";
 import { verifyPassword, signSession } from "@/lib/auth/session";
-import { env } from "@/lib/env";
+import { setSessionCookie } from "@/lib/auth/session-cookie";
 import { errorToResponse } from "@/lib/api/handler";
 
 export async function POST(req: NextRequest) {
@@ -13,7 +13,7 @@ export async function POST(req: NextRequest) {
     }
 
     await connectDB();
-    const user = await User.findOne({ email: email.toLowerCase().trim(), isActive: true }).select("+passwordHash");
+    const user = await User.findOne({ email: email.toLowerCase().trim(), isActive: true, deletedAt: null }).select("+passwordHash");
     if (!user) {
       return NextResponse.json({ error: "Invalid credentials" }, { status: 401 });
     }
@@ -23,8 +23,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid credentials" }, { status: 401 });
     }
 
-    user.lastLoginAt = new Date();
-    await user.save();
+    await User.updateOne({ _id: user._id }, { $set: { lastLoginAt: new Date() } });
 
     const token = await signSession({
       sub: String(user._id),
@@ -32,18 +31,13 @@ export async function POST(req: NextRequest) {
       role: user.role,
       name: user.name,
       candidateId: user.candidateId ? String(user.candidateId) : undefined,
+      tv: user.tokenVersion ?? 0,
     });
 
     const res = NextResponse.json({
       user: { id: user._id, name: user.name, email: user.email, role: user.role },
     });
-    res.cookies.set(env.authCookieName, token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24 * 7,
-    });
+    setSessionCookie(res, req, token);
     return res;
   } catch (err) {
     return errorToResponse(err);

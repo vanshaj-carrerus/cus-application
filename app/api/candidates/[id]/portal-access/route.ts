@@ -5,6 +5,10 @@ import { connectDB } from "@/lib/db/mongodb";
 import { Candidate } from "@/lib/models/Candidate";
 import { User } from "@/lib/models/User";
 import { hashPassword } from "@/lib/auth/session";
+import { forgetSessionUser } from "@/lib/auth/current-user";
+import { clientIp } from "@/lib/api/http";
+import { Invite } from "@/lib/models/Invite";
+import { audit } from "@/lib/services/auditService";
 
 /**
  * Reports whether a CANDIDATE-role login already exists for this candidate.
@@ -13,7 +17,7 @@ import { hashPassword } from "@/lib/auth/session";
  */
 export const GET = withAuth(async (_req: NextRequest, { params }) => {
   await connectDB();
-  const existing = await User.findOne({ candidateId: params.id, role: "CANDIDATE" });
+  const existing = await User.findOne({ candidateId: params.id, role: "CANDIDATE", deletedAt: null });
   if (!existing) return NextResponse.json({ exists: false });
   return NextResponse.json({
     exists: true,
@@ -32,7 +36,7 @@ export const GET = withAuth(async (_req: NextRequest, { params }) => {
  * way the plaintext password is returned once in the response to hand off directly —
  * there's no email-sending wired up for candidate onboarding yet.
  */
-export const POST = withAuth(async (req: NextRequest, { params }) => {
+export const POST = withAuth(async (req: NextRequest, { params, user: actor }) => {
   await connectDB();
   const candidate = await Candidate.findById(params.id);
   if (!candidate) return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
@@ -50,19 +54,20 @@ export const POST = withAuth(async (req: NextRequest, { params }) => {
   const password = body.password || randomBytes(9).toString("base64url");
   const passwordHash = await hashPassword(password);
 
-  const existing = await User.findOne({ candidateId: candidate._id, role: "CANDIDATE" });
-  let user;
+  const existing = await User.findOne({ candidateId: candidate._id, role: "CANDIDATE", deletedAt: null });
+  let user: { _id: unknown; email: string };
   if (existing) {
     if (loginId !== existing.email) {
       const idTaken = await User.findOne({ email: loginId, _id: { $ne: existing._id } });
       if (idTaken) return NextResponse.json({ error: `A user account already exists for ${loginId}` }, { status: 409 });
     }
-    existing.passwordHash = passwordHash;
-    existing.email = loginId;
-    existing.name = candidate.name;
-    existing.isActive = true;
-    await existing.save();
-    user = existing;
+    // A new password ends every session made with the old one (tokenVersion).
+    await User.updateOne(
+      { _id: existing._id },
+      { $set: { passwordHash, email: loginId, name: candidate.name, isActive: true }, $unset: { deactivatedAt: 1 }, $inc: { tokenVersion: 1 } }
+    );
+    forgetSessionUser(String(existing._id));
+    user = { _id: existing._id, email: loginId };
   } else {
     const idTaken = await User.findOne({ email: loginId });
     if (idTaken) {
@@ -74,8 +79,20 @@ export const POST = withAuth(async (req: NextRequest, { params }) => {
       passwordHash,
       role: "CANDIDATE",
       candidateId: candidate._id,
+      invitedBy: actor.sub,
     });
   }
+
+  // The candidate has a login now, so an emailed invite for them can only fail: cancel it.
+  await Invite.updateMany({ kind: "INVITE", candidateId: candidate._id, acceptedAt: null, revokedAt: null }, { $set: { revokedAt: new Date(), revokedBy: actor.sub } });
+  await audit({
+    actorId: actor.sub,
+    action: "PORTAL_LOGIN_SET",
+    entityType: "USER",
+    entityId: String(user._id),
+    summary: `${existing ? "Reset the portal password of" : "Set up a portal login for"} candidate ${candidate.name} (${loginId})`,
+    ip: clientIp(req),
+  });
 
   return NextResponse.json({ loginId: user.email, password, reset: !!existing });
 }, "candidates:write");

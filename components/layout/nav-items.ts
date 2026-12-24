@@ -1,10 +1,12 @@
-import type { Role } from "@/lib/models/enums";
+import type { Permission, Role } from "@/lib/models/enums";
 
 export interface NavItem {
   href: string;
   label: string;
   icon: string; // lucide icon name, resolved in sidebar.tsx
   roles?: Role[]; // omit = all roles
+  /** Shown only to roles that hold this permission (admins can change who does in Users & roles). */
+  permission?: Permission;
 }
 
 export const NAV_ITEMS: NavItem[] = [
@@ -17,7 +19,7 @@ export const NAV_ITEMS: NavItem[] = [
   { href: "/apply-queue", label: "Apply queue", icon: "Bot" },
   { href: "/agent", label: "Auto-apply agent", icon: "Bot" },
   { href: "/portals", label: "Portals", icon: "Plug", roles: ["SUPER_ADMIN", "ADMIN", "RECRUITER"] },
-  { href: "/recruiters", label: "Recruiters", icon: "UserCog", roles: ["SUPER_ADMIN", "ADMIN"] },
-  { href: "/admin", label: "Admin", icon: "ShieldCheck", roles: ["SUPER_ADMIN", "ADMIN"] },
+  { href: "/admin/users", label: "Users & roles", icon: "UserCog", permission: "users:manage" },
+  { href: "/admin", label: "Admin", icon: "ShieldCheck", permission: "admin:manage" },
   { href: "/settings", label: "Settings", icon: "Settings" },
 ];

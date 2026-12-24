@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getCurrentUser } from "@/lib/auth/current-user";
-import { hasPermission, ForbiddenError } from "@/lib/auth/rbac";
+import { ensurePermissionsLoaded, hasPermission, ForbiddenError } from "@/lib/auth/rbac";
 import type { Permission } from "@/lib/models/enums";
 import type { SessionPayload } from "@/lib/auth/session";
 
@@ -13,8 +13,9 @@ export function withAuth(handler: Handler, permission?: Permission) {
       if (!user) {
         return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
       }
-      if (permission && !hasPermission(user.role, permission)) {
-        return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      if (permission) {
+        await ensurePermissionsLoaded();
+        if (!hasPermission(user.role, permission)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
       }
       const params = routeCtx?.params ? await routeCtx.params : {};
       return await handler(req, { user, params });

@@ -7,6 +7,8 @@ import { ApplicationAttempt } from "@/lib/models/ApplicationAttempt";
 import { Resume } from "@/lib/models/Resume";
 import { AutoApplyProfile } from "@/lib/models/AutoApplyProfile";
 import { User } from "@/lib/models/User";
+import { Invite } from "@/lib/models/Invite";
+import { forgetSessionUser } from "@/lib/auth/current-user";
 import { deleteStoredFile } from "@/lib/storage/fileStorage";
 
 export const GET = withAuth(async (_req: NextRequest, { params }) => {
@@ -43,7 +45,11 @@ export const DELETE = withAuth(async (_req: NextRequest, { params }) => {
   await Resume.deleteMany({ candidateId: candidate._id });
 
   await AutoApplyProfile.deleteMany({ candidateId: candidate._id });
+  const logins = await User.find({ candidateId: candidate._id, role: "CANDIDATE" }).select("_id").lean();
   await User.deleteMany({ candidateId: candidate._id, role: "CANDIDATE" });
+  for (const login of logins) forgetSessionUser(String(login._id));
+  // An open invite to a portal login for this candidate can never be used now.
+  await Invite.updateMany({ candidateId: candidate._id, acceptedAt: null, revokedAt: null }, { $set: { revokedAt: new Date() } });
 
   await candidate.deleteOne();
 

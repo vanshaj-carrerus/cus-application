@@ -9,6 +9,8 @@ export interface SessionPayload {
   role: Role;
   name: string;
   candidateId?: string; // present only when role === "CANDIDATE"
+  /** User.tokenVersion when the session was made. A session whose number is behind the user's has been signed out. */
+  tv?: number;
 }
 
 function secretKey() {
@@ -24,7 +26,7 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
 }
 
 export async function signSession(payload: SessionPayload): Promise<string> {
-  return new SignJWT({ email: payload.email, role: payload.role, name: payload.name, candidateId: payload.candidateId })
+  return new SignJWT({ email: payload.email, role: payload.role, name: payload.name, candidateId: payload.candidateId, tv: payload.tv ?? 0 })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(payload.sub)
     .setIssuedAt()
@@ -41,6 +43,8 @@ export async function verifySession(token: string): Promise<SessionPayload | nul
       role: payload.role as Role,
       name: payload.name as string,
       candidateId: payload.candidateId as string | undefined,
+      // Sessions made before token versions existed carry none: they count as version 0, which every user starts at.
+      tv: typeof payload.tv === "number" ? payload.tv : 0,
     };
   } catch {
     return null;
