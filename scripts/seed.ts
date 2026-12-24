@@ -11,6 +11,7 @@ async function main() {
 
   const email = process.env.SEED_ADMIN_EMAIL || "admin@custech.co";
   const password = process.env.SEED_ADMIN_PASSWORD || "ChangeMe123!";
+  if (process.env.NODE_ENV === "production" && !process.env.SEED_ADMIN_PASSWORD) throw new Error("Set SEED_ADMIN_PASSWORD (and SEED_ADMIN_EMAIL) to seed a live database; the built-in default is public.");
 
   const existing = await User.findOne({ email });
   if (existing) {
@@ -18,7 +19,7 @@ async function main() {
   } else {
     const passwordHash = await hashPassword(password);
     await User.create({ name: "Super Admin", email, passwordHash, role: "SUPER_ADMIN" });
-    console.log(`Created SUPER_ADMIN user: ${email} / ${password}`);
+    console.log(`Created SUPER_ADMIN user: ${email}${process.env.SEED_ADMIN_PASSWORD ? "" : ` / ${password}`}`);
     console.log("Change this password after first login.");
   }
 

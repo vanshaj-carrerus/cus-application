@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "CUS Auto-Apply Agent",
+  "version": "2.6.0",
+  "description": "Applies to jobs for a candidate on any job portal and company career site: finds jobs, picks the matching ones, fills every form with the AI and submits.",
+  "permissions": ["storage", "tabs", "alarms", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": { "default_title": "CUS Auto-Apply Agent" }
+}

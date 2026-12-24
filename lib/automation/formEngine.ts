@@ -21,6 +21,8 @@ export interface AssistCandidate {
   linkedinUrl?: string;
   portfolioUrl?: string;
   githubUrl?: string;
+  /** Whole years of work experience (job-portal search filters ask for it). */
+  yearsOfExperience?: number;
 }
 
 const SKIP_ZONE = 'header, nav, footer, [role="banner"], [role="navigation"], [role="search"], [hidden], [aria-hidden="true"]';
@@ -128,7 +130,7 @@ export function extractQuestions(): FormQuestion[] {
       const isHoneypot = (el: Element) => {
         const input = el as HTMLInputElement;
         const ident = `${input.name ?? ""} ${input.id ?? ""} ${el.getAttribute("data-automation-id") ?? ""} ${input.className?.toString?.() ?? ""}`;
-        if (/honeypot|honey-pot|beecatcher|bot-?trap|spam-?trap|hp_|_hp|leave.?blank|do.?not.?fill/i.test(ident)) return true;
+        if (/honeypot|honey-pot|beecatcher|bot-?trap|spam-?trap|hp_|_hp\b|leave.?blank|do.?not.?fill/i.test(ident)) return true;
         const r = el.getBoundingClientRect();
         const style = getComputedStyle(el);
         const offscreen = r.right < 0 || r.bottom < 0 || r.left > window.innerWidth + 200 || r.top > document.documentElement.scrollHeight + 200;
@@ -160,8 +162,17 @@ export function extractQuestions(): FormQuestion[] {
       // aria-labelledby at the question itself, so a way of reading the options is only trusted if it gives every
       // option different text ("Yes" / "No"), never the question repeated.
       const optionTextsOf = (opts: HTMLInputElement[]): string[] => {
+        // The element that holds just this option: climb until the parent would also hold another option. Whatever text it has is
+        // this option's own label, whatever the page is built from.
+        const wrapperOf = (o: HTMLInputElement) => {
+          let box: HTMLElement = o;
+          while (box.parentElement && !opts.some((other) => other !== o && box.parentElement!.contains(other))) box = box.parentElement;
+          return box;
+        };
         const readers: Array<(o: HTMLInputElement) => string> = [
+          (o) => o.getAttribute("data-test-text-selectable-option__input") ?? "", // LinkedIn Easy Apply: the option's own text
           (o) => (o.id ? raw(rootOf(o).querySelector(`label[for="${CSS.escape(o.id)}"]`)) : ""),
+          (o) => raw(wrapperOf(o)),
           (o) => raw(o.closest("label")),
           (o) => raw(o.nextElementSibling),
           (o) => raw(o.parentElement),
@@ -178,7 +189,8 @@ export function extractQuestions(): FormQuestion[] {
           const texts = opts.map((o) => clean(read(o)));
           if (texts.every(Boolean) && new Set(texts.map((t) => t.toLowerCase())).size === texts.length) return texts;
         }
-        return opts.map((o) => clean(ownLabel(o) || raw(o.nextElementSibling) || raw(o.parentElement)));
+        // Nothing gave distinct texts: the option's own wrapper, else its value. Never the question repeated for every option.
+        return opts.map((o, i) => clean(raw(wrapperOf(o)) || o.value || `Option ${i + 1}`));
       };
 
       // The question, when every option of a group carries the same aria-label / aria-labelledby text: that text is the group's question.
@@ -411,6 +423,14 @@ export function matchOption(answer: string, options: string[]): number | null {
   return partial.length === 1 ? partial[0] : null;
 }
 
+/** "How many years / months ... ?" and the like: the box wants one number. */
+const NUMBER_QUESTION = /\bhow many\b|\bnumber of (years|months|days)\b|\byears? of (work |relevant |total |professional )?experience\b|\bnotice period\b.*\bdays\b/i;
+
+/** One plain number out of text like "3 to 6 years", "3-6", "15 Days", "2+": the first (lowest) number. */
+export function singleNumber(text: string): string {
+  return text.match(/\d+(?:\.\d+)?/)?.[0] ?? "";
+}
+
 export type Planned = { question: FormQuestion; value: string | boolean | number[]; display: string } | { question: FormQuestion; skip: string };
 
 export function plan(question: FormQuestion, model: ModelAnswer | undefined, fromPerson = false): Planned {
@@ -463,8 +483,11 @@ export function plan(question: FormQuestion, model: ModelAnswer | undefined, fro
 
   let text = String(Array.isArray(answer) ? answer.join(", ") : answer).trim();
   if (question.inputType === "number") {
-    text = text.replace(/[^\d.]/g, "");
+    text = singleNumber(text);
     if (!text) return skip("not a number");
+  } else if (question.kind === "text" && NUMBER_QUESTION.test(label) && /\d/.test(text)) {
+    // "How many years ...": a box like this takes one plain number; a range ("3 to 6 years") or words make LinkedIn and others say "Invalid input".
+    text = singleNumber(text);
   }
   if (question.inputType === "date" && !/^\d{4}-\d{2}-\d{2}$/.test(text)) return skip("date not in YYYY-MM-DD");
   if (question.maxLength && text.length > question.maxLength) return skip(`answer longer than the field's ${question.maxLength}-character limit`);
@@ -481,7 +504,7 @@ export function hasVisibleForm(): boolean {
       };
       const SKIP_TYPES = new Set(["hidden", "submit", "button", "image", "reset", "checkbox", "radio", "search"]);
       const NOISE = /search|keyword|newsletter|subscribe|coupon|captcha|cookie|consent|filter/i;
-      const IDENTITY = /name|e-?mail|phone|mobile|resume|cv|linkedin/i;
+      const IDENTITY = /name|e-?mail|phone|mobile|resume|\bcv\b|linkedin/i;
 
       // Sites built on web components (Salesforce-based career sites, some Workday tenants) keep their fields inside
       // shadow roots, which document.querySelectorAll cannot see. Walk into every open shadow root as well.
@@ -611,7 +634,7 @@ const SELECTORS: Record<AtsType, Record<string, string[]>> = {
     firstName: ['input[autocomplete="given-name"]', 'input[name*="first_name" i]', 'input[name*="firstname" i]'],
     lastName: ['input[autocomplete="family-name"]', 'input[name*="last_name" i]', 'input[name*="lastname" i]'],
     email: ['input[type="email"]', 'input[name*="email" i]'],
-    phone: ['input[type="tel"]', 'input[name*="phone" i]'],
+    phone: ['input[type="tel"]', 'input[name*="phone" i]', 'input[id*="phone" i]', 'input[autocomplete*="tel" i]', 'input[aria-label*="phone" i]'],
     linkedin: ['input[name*="linkedin" i]', 'input[placeholder*="linkedin" i]'],
     portfolio: ['input[name*="portfolio" i]', 'input[name*="website" i]'],
     github: ['input[name*="github" i]', 'input[placeholder*="github" i]'],
@@ -786,7 +809,8 @@ export async function runQuestions(job: JobInfo, coverLetter: string | undefined
       result.skipped.push({ label: question.label, required: question.required, reason: planned.skip });
       if (question.required) result.requiredMissing.push(question.label || "(unlabelled required field)");
       // Every question the profile can't answer is saved for the candidate to answer once (required or not), so the next form that asks it is answered.
-      if (ANSWERABLE_BY_PERSON.test(planned.skip) && question.label) {
+      // Only a REQUIRED one: an optional question left blank costs nothing, so it is not put in front of the candidate.
+      if (ANSWERABLE_BY_PERSON.test(planned.skip) && question.label && question.required) {
         needed.push({ label: question.label, options: question.options, required: question.required });
         result.needsPerson.push(question.label);
       }

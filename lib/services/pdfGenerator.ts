@@ -9,7 +9,11 @@ const g = globalThis as unknown as { __pdfBrowser?: Promise<Browser> };
 function sharedBrowser(): Promise<Browser> {
   const existing = g.__pdfBrowser;
   if (existing) return existing;
-  const launched = chromium.launch().then((browser) => {
+  const launched = chromium.launch({
+    // A container has no user namespace for Chromium's sandbox, and its /dev/shm is 64MB (pages crash on it). We only ever render
+    // our own HTML here, with JavaScript off (see renderHtmlToPdf), so dropping the sandbox is the standard container setup.
+    args: process.env.PDF_CHROMIUM_SANDBOX === "1" ? [] : ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+  }).then((browser) => {
     browser.on("disconnected", () => {
       if (g.__pdfBrowser === launched) g.__pdfBrowser = undefined; // crashed or closed: launch a new one next time
     });
@@ -26,7 +30,7 @@ function sharedBrowser(): Promise<Browser> {
 export function renderHtmlToPdf(html: string): Promise<Buffer> {
   return pdfLimiter().run(async () => {
     const browser = await sharedBrowser();
-    const context = await browser.newContext();
+    const context = await browser.newContext({ javaScriptEnabled: false });
     try {
       const page = await context.newPage();
       await page.setContent(html, { waitUntil: "load" });

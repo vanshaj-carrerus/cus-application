@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { connectDB } from "@/lib/db/mongodb";
 import { HelperToken } from "@/lib/models/HelperToken";
 import { User } from "@/lib/models/User";
-import { hasPermission } from "@/lib/auth/rbac";
+import { ensurePermissionsLoaded, hasPermission } from "@/lib/auth/rbac";
 import { errorToResponse } from "@/lib/api/handler";
 import type { Permission, Role } from "@/lib/models/enums";
 
@@ -28,9 +28,12 @@ export function withHelperAuth(handler: HelperHandler, permission?: Permission) 
       await connectDB();
       const record = await HelperToken.findOne({ tokenHash: hashHelperToken(token), revokedAt: { $exists: false } });
       if (!record) return NextResponse.json({ error: "This helper is no longer connected. Click Connect helper in the portal." }, { status: 401 });
-      const user = await User.findById(record.userId).select("name role isActive");
-      if (!user || !user.isActive) return NextResponse.json({ error: "Account disabled" }, { status: 401 });
-      if (permission && !hasPermission(user.role, permission)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      const user = await User.findById(record.userId).select("name role isActive deletedAt");
+      if (!user || !user.isActive || user.deletedAt) return NextResponse.json({ error: "Account disabled" }, { status: 401 });
+      if (permission) {
+        await ensurePermissionsLoaded();
+        if (!hasPermission(user.role, permission)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+      }
 
       // Touch at most once a minute: a busy helper makes many calls per application.
       if (!record.lastUsedAt || Date.now() - record.lastUsedAt.getTime() > 60_000) await HelperToken.updateOne({ _id: record._id }, { $set: { lastUsedAt: new Date() } });

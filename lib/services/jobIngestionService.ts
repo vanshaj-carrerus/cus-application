@@ -143,11 +143,6 @@ export async function ingestJobsForProfile(profileId: string): Promise<IngestRes
         continue;
       }
 
-      if (profile.appliedToday + result.applicationsCreated >= profile.dailyApplyLimit) {
-        result.applicationsSkippedDailyLimit++;
-        continue;
-      }
-
       const existingApplication = await Application.findOne({ candidateId: candidate._id, jobId: job._id });
       if (existingApplication) {
         result.applicationsSkippedExisting++;

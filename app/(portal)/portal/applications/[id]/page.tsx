@@ -91,6 +91,21 @@ export default function PortalApplicationDetailPage({ params }: { params: Promis
         </Card>
       )}
 
+      {app.applicationProofScreenshot && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Proof of submission</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2">
+            <p className="text-xs text-slate-500">A picture of the page the employer showed right after the application was sent.</p>
+            <a href={app.applicationProofScreenshot} target="_blank" rel="noreferrer">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={app.applicationProofScreenshot} alt="Application submission proof" className="w-full rounded-md border border-slate-200" />
+            </a>
+          </CardContent>
+        </Card>
+      )}
+
       {app.resumeVersionId?.fileUrl && (
         <Card>
           <CardHeader>

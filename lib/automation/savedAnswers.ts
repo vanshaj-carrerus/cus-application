@@ -1,3 +1,5 @@
+import { junkVerdict, triageQuestions } from "@/lib/automation/questionTriage";
+import type { ICandidate } from "@/lib/models/Candidate";
 import type { Types } from "mongoose";
 import { SavedAnswer, type ISavedAnswer } from "@/lib/models/SavedAnswer";
 
@@ -78,9 +80,30 @@ export function looksLikeFieldId(label: string): boolean {
  * Remember required questions the bot could not answer, so a person answers each ONCE. Never overwrites an existing
  * row (an ANSWERED one stays as it is); a NEEDED one just keeps its first-seen details.
  */
-export async function recordNeededQuestions(candidateId: Types.ObjectId | string, questions: Array<{ label: string; options?: string[]; required?: boolean }>, askedOn?: string): Promise<number> {
+export async function recordNeededQuestions(candidateId: Types.ObjectId | string, questions: Array<{ label: string; options?: string[]; required?: boolean }>, askedOn?: string, candidate?: ICandidate): Promise<number> {
   let created = 0;
-  for (const q of questions) {
+  // The queue only holds required questions with real choices: optional ones and ones whose choices were read wrongly (the
+  // question text repeated as every option) that an earlier version saved are cleared, and re-saved properly if they come up again.
+  await SavedAnswer.deleteMany({ candidateId, status: "NEEDED", source: "BOT", required: { $ne: true } }).catch(() => undefined);
+  const broken = await SavedAnswer.find({ candidateId, status: "NEEDED", source: "BOT", "options.1": { $exists: true } }).select("options").lean().catch(() => []);
+  const brokenIds = broken.filter((r) => new Set((r.options ?? []).map((o: string) => o.trim().toLowerCase())).size === 1).map((r) => r._id);
+  if (brokenIds.length) await SavedAnswer.deleteMany({ _id: { $in: brokenIds } }).catch(() => undefined);
+  questions = questions.filter((q) => q.required);
+  // Is each one really a question for the candidate? Page noise (OTP boxes, chat, search) is dropped, what the profile answers is answered, only the rest is asked.
+  const verdicts = candidate ? await triageQuestions(candidate, questions) : questions.map((q): { q: typeof q; verdict: "ignore" | "answer" | "ask"; answer?: string } => ({ q, ...junkVerdict(q.label) }));
+  for (const { q, verdict, answer } of verdicts) {
+    if (verdict === "ignore") continue;
+    if (verdict === "answer" && answer) {
+      const key = normalizeQuestion(q.label);
+      if (key && !(await SavedAnswer.exists({ candidateId, questionKey: key }))) {
+        try {
+          await SavedAnswer.create({ candidateId, questionKey: key, question: q.label.trim().slice(0, 400), answer, status: "ANSWERED", source: "BOT", options: q.options?.length ? q.options.slice(0, 60) : undefined, askedOn, triagedAt: new Date() });
+        } catch (err) {
+          if ((err as { code?: number }).code !== 11000) throw err;
+        }
+      }
+      continue;
+    }
     const questionKey = normalizeQuestion(q.label);
     if (!questionKey || questionKey.length < 4 || looksLikeFieldId(q.label)) continue;
     const exists = await SavedAnswer.exists({ candidateId, questionKey });
@@ -93,7 +116,7 @@ export async function recordNeededQuestions(candidateId: Types.ObjectId | string
     const answered = await SavedAnswer.find({ candidateId, status: "ANSWERED" }).select("questionKey").lean();
     if (answered.some((r) => similar(questionKey, r.questionKey))) continue;
     try {
-      await SavedAnswer.create({ candidateId, questionKey, question: q.label.trim().slice(0, 400), answer: "", status: "NEEDED", source: "BOT", options: q.options?.length ? q.options.slice(0, 60) : undefined, required: !!q.required, askedOn });
+      await SavedAnswer.create({ candidateId, questionKey, triagedAt: new Date(), question: q.label.trim().slice(0, 400), answer: "", status: "NEEDED", source: "BOT", options: q.options?.length ? q.options.slice(0, 60) : undefined, required: !!q.required, askedOn });
       created++;
     } catch (err) {
       if ((err as { code?: number }).code !== 11000) throw err; // lost a race with another run — fine
@@ -103,3 +126,32 @@ export async function recordNeededQuestions(candidateId: Types.ObjectId | string
 }
 
 export type { ISavedAnswer };
+
+/**
+ * Questions already waiting for the candidate that nobody has checked yet: junk is deleted, what the profile answers is
+ * answered, the rest stay as questions. Runs a few at a time whenever the automation records new ones.
+ */
+export async function triageWaitingQuestions(candidate: ICandidate): Promise<{ removed: number; answered: number }> {
+  const rows = await SavedAnswer.find({ candidateId: candidate._id, status: "NEEDED", triagedAt: { $exists: false } }).limit(30);
+  if (rows.length === 0) return { removed: 0, answered: 0 };
+  const verdicts = await triageQuestions(candidate, rows.map((r) => ({ label: r.question, options: r.options, required: r.required })));
+  let removed = 0;
+  let answered = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const v = verdicts[i];
+    if (v.verdict === "ignore") {
+      await rows[i].deleteOne();
+      removed++;
+    } else if (v.verdict === "answer" && v.answer) {
+      rows[i].answer = v.answer;
+      rows[i].status = "ANSWERED";
+      rows[i].triagedAt = new Date();
+      await rows[i].save();
+      answered++;
+    } else {
+      rows[i].triagedAt = new Date();
+      await rows[i].save();
+    }
+  }
+  return { removed, answered };
+}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -165,8 +166,11 @@ export default function AdminPage() {
           <CardTitle>User Management</CardTitle>
         </CardHeader>
         <CardContent className="text-sm text-slate-500">
-          See the <a href="/recruiters" className="underline">Team</a> page to view all users. Creating and role-editing
-          users is available via the <code className="rounded bg-slate-100 px-1">/api/users</code> API for SUPER_ADMIN/ADMIN roles.
+          Invite people, change roles and permissions, and deactivate or delete accounts in{" "}
+          <Link href="/admin/users" className="font-medium text-slate-900 underline underline-offset-2">
+            Users &amp; roles
+          </Link>
+          .
         </CardContent>
       </Card>
     </div>

@@ -11,7 +11,10 @@ import {
 } from "../../lib/automation/formEngine";
 import { runLinkedInSyncIfAsked } from "./linkedin";
 import { runExternalApplyIfAsked } from "./external-apply";
+import { startGmailReader } from "./gmail-reader";
+import { startGmailSender } from "./gmail-sender";
 import { runPortalApplyIfAsked } from "./portals/registry";
+import { clearRunTraces } from "./linkedin-apply";
 
 /**
  * CUS Assist, the page side. It does two things and nothing else:
@@ -283,6 +286,24 @@ async function boot() {
   }
 }
 void boot();
+
+// Nothing a run kept in this tab outlives the run. When a run ends (finished, stopped, failed) the background worker says so and the
+// step list and the rest are erased (a failed run's box stays on screen for ten minutes so its message can be read, then goes too).
+// And a page that is not part of any running run (opened by hand, or the window of a run that already ended) starts clean.
+chrome.runtime.onMessage.addListener((message: { type?: string; state?: string }) => {
+  if (message?.type !== "cusRunEnded") return false;
+  clearRunTraces(message.state === "FAILED");
+  if (message.state === "FAILED") setTimeout(() => clearRunTraces(false), 10 * 60_000);
+  return false;
+});
+void (async () => {
+  await new Promise((r) => setTimeout(r, 4_000)); // a run's own pages are registered by now
+  const reply = await send<{ active?: boolean }>({ type: "liApplyActive" });
+  if (reply && reply.active === false) clearRunTraces();
+})();
+
 void runLinkedInSyncIfAsked(send);
+startGmailReader();
+startGmailSender();
 void runExternalApplyIfAsked(send);
 void runPortalApplyIfAsked(send);

@@ -3,5 +3,10 @@ node_modules
 .git
 .env
 .env.*
-storage/generated
+!.env.example
+storage
+extension/dist
+extension-agent/dist
 tsconfig.tsbuildinfo
+docs
+*.log

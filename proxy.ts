@@ -2,9 +2,13 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { verifySession } from "@/lib/auth/session";
 
-const PUBLIC_PATHS = ["/login", "/api/auth/login"];
-// The desktop helper has no login cookie; these routes check its own Bearer token (see lib/api/helperAuth.ts).
-const HELPER_TOKEN_PREFIX = "/api/helper/applications/";
+// /accept-invite and /api/auth/invite: people opening an invite or password-reset link aren't signed in; the link's token is the proof.
+const PUBLIC_PATHS = ["/login", "/api/auth/login", "/api/healthz", "/accept-invite", "/api/auth/invite"];
+// The browser extensions have no login cookie: they call the server from their background worker with
+// `Authorization: Bearer <token>`, and each of these routes checks that token itself (withHelperAuth in lib/api/helperAuth.ts).
+// A request carrying a Bearer token to one of these prefixes is passed through; the route answers 401 if the token is wrong.
+// Routes that need the login cookie (helper/pair, agent/pair, downloads, status) still check it in withAuth, so nothing opens up.
+const BEARER_PREFIXES = ["/api/helper/", "/api/agent/"];
 const AUTH_COOKIE_NAME = process.env.AUTH_COOKIE_NAME || "recruitai_session";
 
 export async function proxy(request: NextRequest) {
@@ -14,7 +18,7 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  if (pathname.startsWith(HELPER_TOKEN_PREFIX)) {
+  if (BEARER_PREFIXES.some((p) => pathname.startsWith(p)) && /^Bearer\s+\S+/i.test(request.headers.get("authorization") ?? "")) {
     return NextResponse.next();
   }
 

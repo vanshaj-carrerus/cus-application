@@ -1,0 +1,36 @@
+# One-box deployment: the app plus Caddy, which gets and renews the HTTPS certificate by itself.
+# 1) point your domain's DNS A record at this server   2) fill .env (see .env.example, incl. APP_DOMAIN)   3) docker compose up -d --build
+services:
+  app:
+    build:
+      context: .
+      args:
+        NEXT_PUBLIC_R2_PUBLIC_URL: ${NEXT_PUBLIC_R2_PUBLIC_URL:-}
+    restart: unless-stopped
+    init: true # reaps Chromium child processes
+    env_file: .env
+    shm_size: "1gb" # Chromium crashes on the 64MB default
+    volumes:
+      - generated:/app/storage/generated # run screenshots; lost on redeploy without this volume
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?set APP_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  generated:
+  caddy_data:
+  caddy_config:

@@ -1,0 +1,10 @@
+{$APP_DOMAIN} {
+	encode zstd gzip
+	# The extension's background worker waits up to 90s on one call (CAPTCHA solving), so never cut a response short.
+	reverse_proxy app:3000 {
+		transport http {
+			response_header_timeout 5m
+			read_timeout 5m
+		}
+	}
+}

@@ -1,7 +1,9 @@
-import type { AssistCandidate } from "../../../lib/automation/formEngine";
+import { setFieldValue, type AssistCandidate } from "../../../lib/automation/formEngine";
 import { isGlassdoorHost, MAX_JOBS_PER_SEARCH, type ApplyOutcome, type JobCard } from "../linkedin-shared";
-import { clean, clearChallenge, deepAll, press, say, sleep, visible, waitFor, type Send } from "../linkedin-apply";
-import { waitForPerson } from "../external-apply";
+import { emailApplyIfAsked } from "../email-apply";
+import { clean, clearChallenge, deepAll, runContext, press, resumeFitSkip, waitHumanPace, signedOutHeader, say, sleep, visible, waitFor, type Send } from "../linkedin-apply";
+import { signInWithAI, signInWithEmailCode, waitForPerson } from "../external-apply";
+import { findGoogleButton } from "../auto-login";
 
 /**
  * GLASSDOOR. Everything here is about Glassdoor's own pages only (see PLAYBOOKS.md for the steps and what Glassdoor does
@@ -21,6 +23,7 @@ import { waitForPerson } from "../external-apply";
 /* ── signing in ───────────────────────────────────────────────────────── */
 
 function needsSignIn(): boolean {
+  if (signedOutHeader()) return true;
   if (/\/(profile\/login|member\/auth|login|signin)/i.test(location.pathname)) return true;
   if (deepAll<HTMLInputElement>('input[type="password"]').some(visible)) return true;
   // The sign-in pop-up Glassdoor puts over a job: a dialog that asks for an email address.
@@ -29,12 +32,167 @@ function needsSignIn(): boolean {
   );
 }
 
+/**
+ * "Continue with Google", the quick way in: Glassdoor's own Google button (its sign-in dialog is opened first when only a "Sign in"
+ * button shows). The Google window it opens is taken to the extension's tab handling, where the candidate's account is picked on
+ * Google's chooser (see google-chooser.ts); no password is ever typed. False when there is no such button or it did not work.
+ */
+async function signInWithGoogle(send: Send): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let google = findGoogleButton();
+    if (!google) {
+      const opener = deepAll<HTMLElement>("a, button").find((b) => visible(b) && /^(sign in|log in)$/i.test(clean(b.textContent)));
+      if (!opener) return false;
+      press(opener);
+      await sleep(1_800);
+      google = findGoogleButton();
+    }
+    if (!google) return false;
+    await say(send, 'Glassdoor: signing in with "Continue with Google"');
+    const target = google;
+    const opened = await captureOpen(() => press(target), 4_000);
+    if (opened) await send({ type: "liApplyOpen", url: opened });
+    if (await waitFor(() => !needsSignIn() && !findGoogleButton(), 30_000)) {
+      await sleep(1_500);
+      return true;
+    }
+  }
+  return false;
+}
+
 /** False if the candidate never signed in. */
 async function ensureSignedIn(send: Send): Promise<boolean> {
   if (!needsSignIn()) return true;
-  const ok = await waitForPerson(send, "Glassdoor needs the candidate to sign in. Sign in in this window and the run continues.", () => !needsSignIn());
-  await sleep(1_500);
-  return ok;
+  if (await signInWithGoogle(send)) return true;
+  // Google first, then the candidate's email: the site sends a code, it is read from the candidate's Gmail and entered. No waiting for a person.
+  if (await signInWithEmailCode(send, "Glassdoor", () => !needsSignIn(), true)) return true;
+  if (await signInWithAI(send, "Glassdoor", () => !needsSignIn())) return true;
+  await send({ type: "liApplyProgress", state: "RUNNING", message: "Glassdoor could not be signed in automatically (Google and the emailed code were both tried)." });
+  return false;
+}
+
+/* ── the search bar and the filters ───────────────────────────────────── */
+
+interface SearchSpec {
+  keywords: string;
+  location: string;
+  dateLevel?: number;
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const hintOf = (i: HTMLInputElement) => `${i.placeholder} ${i.getAttribute("aria-label") ?? ""} ${i.id} ${i.name} ${i.getAttribute("data-test") ?? ""}`.toLowerCase();
+
+/** Glassdoor's two search boxes: the job title / keyword one and the location one. */
+function searchBoxes() {
+  const inputs = deepAll<HTMLInputElement>("input").filter((i) => visible(i) && !i.disabled && /^(text|search|)$/.test(i.type));
+  const place = inputs.find((i) => /city|location|region|remote|locationbar|search-bar-location/.test(hintOf(i)));
+  const title = inputs.find((i) => i !== place && /job|title|keyword|perfect|jobtitle|search-bar-keyword|company/.test(hintOf(i)));
+  return { title, place };
+}
+
+function typeInto(box: HTMLInputElement, value: string) {
+  box.focus();
+  box.select();
+  setFieldValue(box, value);
+}
+
+const pressKey = (el: Element | undefined, k: string) => {
+  for (const t of ["keydown", "keypress", "keyup"]) el?.dispatchEvent(new KeyboardEvent(t, { key: k, code: k, keyCode: k === "Enter" ? 13 : 40, bubbles: true }));
+};
+
+/** Developer and engineer are the same job to a search; the other words are the ones that matter. */
+const stem = (s: string) => norm(s).replace(/\b(developer|engineer|programmer)s?\b/g, "dev").split(" ").filter(Boolean);
+/** The box shows (about) the wanted title: Glassdoor rewrites titles ("full stack web developer" becomes "full stack engineer"), so most of the words matching is enough. */
+const sameTitle = (shown: string, wanted: string) => {
+  const w = stem(wanted);
+  const s = new Set(stem(shown));
+  return w.length > 0 && w.filter((x) => s.has(x)).length / w.length >= 0.6;
+};
+
+/** Posted-within wording per date level, in Glassdoor's own filter. */
+const POSTED = [/(last|past)?\s*(week|7 days)/i, /(2 weeks|14 days)/i, /(month|30 days)/i];
+
+export interface SearchOutcome {
+  /** The page is showing the candidate's city (or the candidate gave none). Results from any other city are not the candidate's. */
+  placeConfirmed: boolean;
+  place: string;
+  shownPlace: string;
+}
+
+/**
+ * The candidate's search, entered the way a person would: the job title and the location go in the search bar, Search is
+ * pressed, then the filters (Date posted, Remote only) are set. Done only when the page is not already showing that search,
+ * because the address alone does not carry it: Glassdoor swaps in its own city (often the one on the account) and its own title.
+ * The values come from the candidate's profile through the run's plan. The outcome says whether the city really stuck.
+ */
+async function applySearch(spec: SearchSpec | undefined, send: Send, remoteOnly = false): Promise<SearchOutcome> {
+  const wantPlace = norm(spec?.location.split(",")[0] ?? "");
+  const outcome = (): SearchOutcome => {
+    const shown = searchBoxes().place?.value ?? "";
+    return { placeConfirmed: !wantPlace || norm(shown).includes(wantPlace), place: spec?.location ?? "", shownPlace: shown };
+  };
+  if (!spec?.keywords) return outcome();
+
+  const state = () => {
+    const { title, place } = searchBoxes();
+    return { title, place, titleOk: !title || sameTitle(title.value, spec.keywords), placeOk: !wantPlace || !place || norm(place.value).includes(wantPlace) };
+  };
+
+  // A search that does not stick is entered up to three times (the box shows other text after the page reloads), not forever.
+  const guard = `cusGdSearch:${norm(spec.keywords)}|${wantPlace}`;
+  // The count is forgotten after ten minutes, so a later run in this tab starts fresh.
+  const [seen, seenAt] = (sessionStorage.getItem(guard) ?? "0|0").split("|").map(Number);
+  for (let attempt = Date.now() - seenAt > 10 * 60_000 ? 0 : seen; attempt < 3; attempt++) {
+    const s = state();
+    if (s.titleOk && s.placeOk) break;
+    sessionStorage.setItem(guard, `${attempt + 1}|${Date.now()}`);
+    await say(send, `Glassdoor: searching "${spec.keywords}"${spec.location ? ` in ${spec.location}` : ""}${attempt ? ` (try ${attempt + 1})` : ""}`);
+    const before = document.location.href;
+    if (s.title && !s.titleOk) typeInto(s.title, spec.keywords);
+    if (s.place && wantPlace && !s.placeOk) {
+      typeInto(s.place, spec.location.split(",")[0]);
+      // Glassdoor wants a place chosen from its suggestions: the first one that names the place is clicked, else the first one by keyboard.
+      const pick = await waitFor(() => deepAll<HTMLElement>('[role="option"], [role="listbox"] li, li[data-test*="suggest" i], [class*="suggestion" i] li').find((o) => visible(o) && norm(o.innerText).includes(wantPlace)), 4_000);
+      if (pick) press(pick);
+      else {
+        pressKey(s.place, "ArrowDown");
+        await sleep(300);
+        pressKey(s.place, "Enter");
+      }
+      await sleep(600);
+    }
+    const form = (s.title ?? s.place)?.closest("form");
+    const go = deepAll<HTMLElement>('button[type="submit"], button[aria-label*="search" i], [data-test*="search-button" i], button[class*="search" i]', form ?? document).find(visible);
+    if (go) press(go);
+    else pressKey(s.title ?? s.place, "Enter");
+    // A full page load ends this script (the next one carries on); a page that updates in place is waited for here.
+    await waitFor(() => document.location.href !== before, 8_000);
+    await sleep(2_500);
+  }
+
+  if (remoteOnly) {
+    const chip = deepAll<HTMLElement>("button, [role=button]").find((b) => visible(b) && /^remote only$/i.test(clean(b.textContent)));
+    if (chip && chip.getAttribute("aria-pressed") !== "true" && !/selected|active/i.test(String(chip.className))) {
+      await say(send, "Glassdoor: Remote only", true);
+      press(chip);
+      await sleep(2_500);
+    }
+  }
+
+  const level = spec.dateLevel ?? 0;
+  if (level < POSTED.length && !new RegExp(`fromAge=(${[7, 14, 30][level]})`).test(document.location.href)) {
+    const filter = deepAll<HTMLElement>('[data-test="fromAge"], button').find((b) => visible(b) && /^(date posted|posted|any time|last (day|\d+ days?|week|2 weeks|month))/i.test(clean(b.textContent)));
+    if (filter) {
+      press(filter);
+      const option = await waitFor(() => deepAll<HTMLElement>('[role="option"], [role="menuitem"], [role="radio"], li, label, button').find((o) => visible(o) && o !== filter && POSTED[level].test(clean(o.textContent)) && clean(o.textContent).length < 30), 3_000);
+      if (option) {
+        await say(send, "Glassdoor: setting Date posted", true);
+        press(option);
+        await sleep(2_500);
+      }
+    }
+  }
+  return outcome();
 }
 
 /* ── search results ───────────────────────────────────────────────────── */
@@ -159,6 +317,8 @@ export async function applyOnGlassdoor(job: JobCard, send: Send, desiredTitle = 
   if (!button) {
     if (needsSignIn() && !(await ensureSignedIn(send))) return fail("Glassdoor was not signed in");
     if (alreadyApplied()) return { outcome: "SKIPPED", reason: "Already applied" };
+    const mailed = await emailApplyIfAsked(send, job);
+    if (mailed) return mailed;
     return { outcome: "SKIPPED", reason: `No Apply button on this job (it may be closed) ${describePage()}` };
   }
   if (alreadyApplied()) return { outcome: "SKIPPED", reason: "Already applied" };
@@ -168,13 +328,15 @@ export async function applyOnGlassdoor(job: JobCard, send: Send, desiredTitle = 
 }
 
 /**
- * Glassdoor's "You're all set to apply" pop-up, which asks for a desired job title before it lets the application go on.
- * Fills the field with the candidate's desired title from their auto-apply profile and presses Update. Returns true if the pop-up was there and was answered.
+ * Glassdoor's "You're all set to apply" pop-up ("take a moment to set yourself up for an easier search", sometimes with a desired
+ * job title field and a "Notify me" box). It is always answered with Update, never "Skip for now": a skipped pop-up comes back
+ * and holds the application up. A desired job title field is filled with the candidate's title first.
+ * Returns true if the pop-up was there and was answered.
  */
 async function answerPreferencesPrompt(title: string): Promise<boolean> {
-  const dialog = deepAll<HTMLElement>('[role="dialog"], [data-test*="modal" i], [class*="modal" i]').find((d) => visible(d) && /desired job title/i.test(d.innerText));
+  const dialog = deepAll<HTMLElement>('[role="dialog"], [data-test*="modal" i], [class*="modal" i]').find((d) => visible(d) && /desired job title|all set to apply|set yourself up|update your preferences/i.test(d.innerText));
   if (!dialog) return false;
-  const field = deepAll<HTMLInputElement>("input", dialog).find((i) => visible(i) && /text|search|^$/.test(i.type));
+  const field = deepAll<HTMLInputElement>("input", dialog).find((i) => visible(i) && /^(text|search|)$/.test(i.type));
   if (field && title && clean(field.value) !== title) {
     field.focus();
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, title);
@@ -213,6 +375,17 @@ async function handOver(job: JobCard, button: HTMLElement, send: Send, desiredTi
   }
   if (location.href !== before) return { outcome: "EXTERNAL" }; // the button took this tab to the next page itself
   if (((await send<{ count: number }>({ type: "liApplyExtCount" }))?.count ?? 0) > 0) return { outcome: "EXTERNAL" };
+
+  // Glassdoor may be waiting for a sign-in before it lets the application through: sign in with Google, then press Apply again.
+  if ((needsSignIn() || findGoogleButton()) && (await signInWithGoogle(send))) {
+    const again = findApplyButton() ?? button;
+    const reopened = await captureOpen(() => press(again), 6_000);
+    if (reopened) {
+      await send({ type: "liApplyOpen", url: reopened });
+      return { outcome: "EXTERNAL" };
+    }
+    if (location.href !== before || ((await send<{ count: number }>({ type: "liApplyExtCount" }))?.count ?? 0) > 0) return { outcome: "EXTERNAL" };
+  }
 
   const fromData = applyUrlFromPageData();
   if (fromData) {
@@ -265,8 +438,9 @@ async function leaveGlassdoor(task: { seq: number }, send: Send) {
 /** Content-script entry: if this tab is a Glassdoor run's tab, do the task for this page and report back. */
 export async function runGlassdoorApplyIfAsked(send: Send) {
   if (window !== window.top || !isGlassdoorHost(location.hostname)) return;
-  const task = await send<{ kind: "search" | "job" | "external"; seq: number; job?: JobCard; candidate?: AssistCandidate; delayMs?: number; own?: boolean; desiredTitle?: string } | null>({ type: "liApplyTask" });
+  const task = await send<{ kind: "search" | "job" | "external"; seq: number; search?: SearchSpec; remoteOnly?: boolean; job?: JobCard; candidate?: AssistCandidate; delayMs?: number; own?: boolean; desiredTitle?: string } | null>({ type: "liApplyTask" });
   if (!task?.kind) return;
+  if (task.candidate) runContext.candidate = task.candidate;
 
   if (task.kind === "external") {
     // The run's own job tab just waits (the employer's site opens in another tab). Any other Glassdoor tab was opened by the
@@ -299,13 +473,26 @@ export async function runGlassdoorApplyIfAsked(send: Send) {
   try {
     if (!(await clearChallenge(send))) throw new Error("Verification was not completed in time");
     if (task.kind === "search") {
-      await send({ type: "liApplyResult", seq: task.seq, kind: "search", jobs: await readSearchResults(send) });
-    } else if (task.job) {
-      for (let left = Math.round((task.delayMs ?? 0) / 1000); left > 0; left--) {
-        await say(send, `next application in ${left}s: ${task.job.title}`, true);
-        await sleep(1_000);
+      // Nothing is searched or applied until Glassdoor shows the candidate as signed in.
+      if (!(await ensureSignedIn(send))) throw new Error("Glassdoor was not signed in, so the run was stopped");
+      // The search bar and filters are set first. A failure there never stops the run by itself, but results from a city that is
+      // not the candidate's are never used: they are filtered to the candidate's city.
+      const done = await applySearch(task.search, send, task.remoteOnly).catch(async (err) => {
+        await say(send, `Glassdoor: could not use the search bar (${err instanceof Error ? err.message : "error"})`, true);
+        return null;
+      });
+      const wanted = norm(task.search?.location.split(",")[0] ?? "");
+      let jobs = await readSearchResults(send);
+      if (wanted && !(done?.placeConfirmed ?? false)) {
+        const inCity = jobs.filter((j) => !j.location || norm(j.location).includes(wanted) || /remote/i.test(j.location));
+        await say(send, `Glassdoor kept showing "${done?.shownPlace || "another city"}" instead of ${task.search?.location}; keeping only ${wanted} jobs (${inCity.length} of ${jobs.length})`);
+        jobs = inCity;
       }
-      const r = await applyOnGlassdoor(task.job, send, task.desiredTitle ?? task.job.title);
+      await send({ type: "liApplyResult", seq: task.seq, kind: "search", jobs });
+    } else if (task.job) {
+      await waitHumanPace(send, task.job.title, task.delayMs ?? 0);
+      const mismatch = await resumeFitSkip(task.job, send);
+      const r = mismatch ? { outcome: "SKIPPED" as const, reason: mismatch } : await applyOnGlassdoor(task.job, send, task.desiredTitle ?? task.job.title);
       if (r.outcome !== "EXTERNAL") await send({ type: "liApplyResult", seq: task.seq, kind: "job", ...r });
     }
   } catch (err) {

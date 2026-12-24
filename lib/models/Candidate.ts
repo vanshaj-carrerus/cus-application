@@ -58,11 +58,26 @@ export interface ICandidate extends Document {
   noticePeriod?: string;
   expectedSalary?: number;
   currency?: string;
+  /** Current pay per year (current CTC), in the same currency as expectedSalary. */
+  currentSalary?: number;
+  /** Still working a notice period, and when it ends. */
+  servingNoticePeriod?: boolean;
+  lastWorkingDay?: string;
+  /** Short truthful reason for looking for a change, for the forms that ask. */
+  reasonForChange?: string;
+  willingToTravel?: boolean;
+  /** YYYY-MM-DD */
+  dateOfBirth?: string;
+  gender?: string;
+  nationality?: string;
+  maritalStatus?: string;
   // Facts application forms ask for. The apply flow only ever answers a question with what is
   // recorded here — a field left unset means the application stops for a human, never a guess.
   workAuthorization?: string; // e.g. "US citizen", "H-1B", "Authorized to work in India"
   requiresSponsorship?: boolean;
   willingToRelocate?: boolean;
+  /** Where the candidate wants to work: any, or only on-site / hybrid / remote jobs. Job searches use it as a filter. */
+  remotePreference?: "ANY" | "ONSITE" | "HYBRID" | "REMOTE";
   address?: ICandidateAddress;
   linkedinUrl?: string;
   portfolioUrl?: string;
@@ -72,6 +87,9 @@ export interface ICandidate extends Document {
   resumeFiles: { url: string; filename: string; uploadedAt: Date }[];
   resumeText?: string;
   aiProfile?: ICandidateAiProfile;
+  /** AI-read summary of the whole profile for filling application forms (see lib/automation/dossier.ts). */
+  applicationDossier?: Record<string, unknown>;
+  dossierAt?: Date;
   status: CandidateStatus;
   assignedRecruiterId?: Types.ObjectId;
   lastContactedAt?: Date;
@@ -116,9 +134,19 @@ const CandidateSchema = new Schema<ICandidate>(
     noticePeriod: String,
     expectedSalary: Number,
     currency: String,
+    currentSalary: Number,
+    servingNoticePeriod: Boolean,
+    lastWorkingDay: String,
+    reasonForChange: String,
+    willingToTravel: Boolean,
+    dateOfBirth: String,
+    gender: String,
+    nationality: String,
+    maritalStatus: String,
     workAuthorization: String,
     requiresSponsorship: Boolean,
     willingToRelocate: Boolean,
+    remotePreference: { type: String, enum: ["ANY", "ONSITE", "HYBRID", "REMOTE"] },
     address: { line1: String, line2: String, city: String, state: String, postalCode: String, country: String },
     linkedinUrl: String,
     portfolioUrl: String,
@@ -128,6 +156,8 @@ const CandidateSchema = new Schema<ICandidate>(
     resumeFiles: [{ url: String, filename: String, uploadedAt: Date }],
     resumeText: String,
     aiProfile: { type: Schema.Types.Mixed },
+    applicationDossier: { type: Schema.Types.Mixed },
+    dossierAt: Date,
     status: { type: String, enum: CANDIDATE_STATUSES, default: "NEW" },
     assignedRecruiterId: { type: Schema.Types.ObjectId, ref: "User" },
     lastContactedAt: Date,

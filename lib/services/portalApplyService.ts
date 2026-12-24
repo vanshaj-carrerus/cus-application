@@ -1,11 +1,14 @@
+import { saveFile } from "@/lib/storage/fileStorage";
 import { readFile } from "node:fs/promises";
 import { Application } from "@/lib/models/Application";
 import { AutoApplyProfile } from "@/lib/models/AutoApplyProfile";
 import { Candidate } from "@/lib/models/Candidate";
+import { getDossier } from "@/lib/automation/dossier";
 import { Job } from "@/lib/models/Job";
 import { Resume } from "@/lib/models/Resume";
 import { materializeStoredFile } from "@/lib/storage/fileStorage";
 import { PortalJobClaim } from "@/lib/models/PortalJobClaim";
+import { SkippedJob } from "@/lib/models/SkippedJob";
 import { PortalSnapshot, type PortalApplyRun } from "@/lib/models/PortalSnapshot";
 import { getPortal } from "@/lib/portals/catalog";
 import { PortalConnection } from "@/lib/models/PortalConnection";
@@ -14,7 +17,8 @@ import { PortalSyncError } from "@/lib/services/portalSyncService";
 const MAX_SEARCHES = 6;
 const LOG_LIMIT = 100;
 /** One Start run works until this many applications are sent (or there is nothing left to apply to). */
-export const RUN_TARGET = 10;
+/** No limit on applications: a run goes on until its searches are used up. (A number, not Infinity, because the plan travels as JSON.) */
+export const RUN_TARGET = 100_000;
 /** A job that failed is tried again on later Starts, up to this many attempts in all. */
 const MAX_ATTEMPTS = 4;
 
@@ -38,18 +42,20 @@ export interface ApplyPlan {
   searches: Array<SearchSpec & { fallbacks?: SearchSpec[] }>;
   /** Applications this run sends before it finishes. */
   runTarget: number;
+  /** The candidate only wants remote jobs: portals that have a remote filter switch it on. */
+  remoteOnly?: boolean;
   /** Applications left under today's cap. */
   remaining: number;
   excludeKeywords: string[];
-  candidate: { name: string; email?: string; phone?: string; location?: string; linkedinUrl?: string; portfolioUrl?: string; githubUrl?: string };
+  candidate: { name: string; email?: string; phone?: string; location?: string; linkedinUrl?: string; portfolioUrl?: string; githubUrl?: string; yearsOfExperience?: number };
   /** Portal job ids this candidate already has an application for, so a re-run never applies twice. */
   appliedIds: string[];
   /** Applications that were started but not finished (a question needed the candidate, a step stalled). Done first. */
   retryJobs: ApplyJobCard[];
 }
 
-/** A low daily limit left over from testing must not cut a run short of its target. */
-const dailyCap = (limit: number) => Math.max(limit, RUN_TARGET);
+/** There is no daily limit: a candidate may apply to as many jobs as the searches turn up. */
+const NO_DAILY_LIMIT = 1_000_000;
 
 const startOfToday = () => {
   const d = new Date();
@@ -59,19 +65,57 @@ const startOfToday = () => {
 
 const MAX_FALLBACKS = 16;
 
+/** A job the candidate has successfully applied to is not applied to again for this long. */
+export const APPLIED_WINDOW_MS = 15 * 24 * 60 * 60_000;
+
+const baseTitle = (t: string) =>
+  t
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, " ") // (Immediate Joiner), [Remote]
+    .split(/\s[|\u2013\u2014-]\s/)[0] // "Title | City", "Title - Company"
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+const baseCompany = (c: string) => c.toLowerCase().replace(/\b(pvt|private|ltd|limited|llp|inc|llc|corp|corporation|technologies|technology|solutions|software|infotech|systems)\b/g, " ").replace(/[^a-z0-9]+/g, " ").trim();
+
+/**
+ * Has this candidate already applied to this job, successfully and within the last 15 days? Matches the same job on the same portal
+ * (its number), and the same job found on another portal (same company and same title). Only applications that went through count;
+ * drafts and failures do not. Returns when and where, or null.
+ */
+export async function findRecentApplication(candidateId: string, portal: string, job: { id: string; title?: string; company?: string }): Promise<{ on: Date; via: string; how: "same job" | "same title and company" } | null> {
+  const since = new Date(Date.now() - APPLIED_WINDOW_MS);
+  const sent = await Application.find({ candidateId, status: "APPLIED", appliedAt: { $gte: since } }).select("jobId appliedAt").lean();
+  if (sent.length === 0) return null;
+  const jobs = await Job.find({ _id: { $in: sent.map((a) => a.jobId) } }).select("source externalJobId title company").lean();
+  const wantTitle = baseTitle(job.title ?? "");
+  const wantCompany = job.company && job.company !== "Unknown company" ? baseCompany(job.company) : "";
+  for (const application of sent) {
+    const found = jobs.find((j) => String(j._id) === String(application.jobId));
+    if (!found) continue;
+    const via = getPortal(found.source)?.name ?? found.source ?? "a portal";
+    if (found.source === portal && found.externalJobId === job.id) return { on: application.appliedAt as Date, via, how: "same job" };
+    const haveCompany = found.company && found.company !== "Unknown company" ? baseCompany(found.company) : "";
+    if (wantTitle && wantCompany && haveCompany && baseTitle(found.title) === wantTitle && (haveCompany === wantCompany || haveCompany.includes(wantCompany) || wantCompany.includes(haveCompany))) {
+      return { on: application.appliedAt as Date, via, how: "same title and company" };
+    }
+  }
+  return null;
+}
+
 /**
  * The looser searches to try when this one finds nothing, least important change first: older jobs (the date filter widens
  * a step at a time), then without the city, then other job titles (with, then without the city). A part marked "must" in the
  * profile is never changed.
  */
-export function fallbackSearches(s: SearchSpec, profile: { alternateKeywords?: string[]; titleRequired?: boolean; locationRequired?: boolean; recentRequired?: boolean }): SearchSpec[] {
+export function fallbackSearches(s: SearchSpec, profile: { alternateKeywords?: string[]; titleRequired?: boolean; locationRequired?: boolean; recentRequired?: boolean; keepCity?: boolean }): SearchSpec[] {
   const out: SearchSpec[] = [];
   const add = (keywords: string, location: string, dateLevel: number) => {
     if (keywords === s.keywords && location === s.location && dateLevel === 0) return; // the search itself
     if (!out.some((o) => o.keywords === keywords && o.location === location && (o.dateLevel ?? 0) === dateLevel)) out.push({ keywords, location, ...(dateLevel ? { dateLevel } : {}) });
   };
-  const widerDates = profile.recentRequired ? [] : [1, 2, 3];
-  const canDropCity = !!s.location && !profile.locationRequired;
+  const widerDates = profile.recentRequired ? [] : [1, 2]; // 1 = two weeks, 2 = a month; never older than a month
+  // LinkedIn only: the candidate's place from the profile is never loosened, since a search "anywhere" fills the run with jobs in other cities.
+  const canDropCity = !!s.location && !profile.locationRequired && !profile.keepCity;
   const alternates = profile.titleRequired ? [] : (profile.alternateKeywords ?? []).map((t) => t.trim()).filter((t) => t && t.toLowerCase() !== s.keywords.toLowerCase());
 
   for (const level of widerDates) add(s.keywords, s.location, level); // same search, older jobs
@@ -92,6 +136,9 @@ export async function planApply(candidateId: string, portal: string): Promise<Ap
 
   const [candidate, profile] = await Promise.all([Candidate.findById(candidateId), AutoApplyProfile.findOne({ candidateId })]);
   if (!candidate) throw new PortalSyncError("Candidate not found", 404);
+  // Starting a run refreshes the AI's reading of the candidate's record (cached on the candidate, rebuilt when the record changed),
+  // so the first form question is answered from an up-to-date summary instead of waiting for it.
+  void getDossier(candidate).catch(() => undefined);
   const clean = (list: string[] | undefined) => [...new Set((list ?? []).map((t) => t.trim()).filter(Boolean))];
   // The candidate's own profile (My Profile) decides what to search for; the auto-apply settings fill in what it leaves empty.
   const roles = clean(candidate.preferredRoles);
@@ -103,12 +150,13 @@ export async function planApply(candidateId: string, portal: string): Promise<Ap
     profile.appliedTodayResetAt = new Date();
     await profile.save();
   }
-  const leftToday = dailyCap(profile.dailyApplyLimit) - profile.appliedToday;
-  if (leftToday <= 0) throw new PortalSyncError(`The daily limit of ${dailyCap(profile.dailyApplyLimit)} applications has been reached. It resets tomorrow.`, 409);
-  const remaining = leftToday;
+  const remaining = NO_DAILY_LIMIT;
 
+  // Where to search, most deliberate first: the cities the candidate chose to search in, else the city they live in (address),
+  // else their one-line location, else the auto-apply settings.
   const preferred = clean(candidate.preferredLocations);
-  const mine = preferred.length ? preferred : clean(candidate.location ? [candidate.location] : []);
+  const home = [candidate.address?.city, candidate.address?.state, candidate.address?.country].map((p) => p?.trim()).filter(Boolean).join(", ");
+  const mine = preferred.length ? preferred : clean(home ? [home] : candidate.location ? [candidate.location] : []);
   const chosen = mine.length ? mine : clean(profile.locations ?? []);
   const locations = chosen.length ? chosen : [""];
   // Other titles to try when these find nothing: the auto-apply keywords and alternates that are not already being searched.
@@ -116,15 +164,16 @@ export async function planApply(candidateId: string, portal: string): Promise<Ap
   const searches = titles
     .flatMap((keywords) => locations.map((location) => ({ keywords, location })))
     .slice(0, MAX_SEARCHES)
-    .map((s) => ({ ...s, fallbacks: fallbackSearches(s, { ...profile.toObject(), alternateKeywords }) }));
+    .map((s) => ({ ...s, fallbacks: fallbackSearches(s, { ...profile.toObject(), alternateKeywords, keepCity: portal === "LINKEDIN" }) }));
 
   // Unfinished applications come first; everything else the candidate already has (sent or queued) is never searched for again.
   const [apps, unfinished] = await Promise.all([
-    Application.find({ candidateId, automationStatus: { $ne: "FAILED" } }).select("jobId").lean(),
+    Application.find({ candidateId, automationStatus: { $ne: "FAILED" } }).select("jobId status appliedAt").lean(),
     Application.find({ candidateId, automationStatus: "FAILED", status: { $ne: "APPLIED" }, "confirmationData.attempts": { $lt: MAX_ATTEMPTS } }).sort({ updatedAt: -1 }).limit(15).select("jobId").lean(),
   ]);
   const [jobs, retry] = await Promise.all([
-    Job.find({ _id: { $in: apps.map((a) => a.jobId) }, source: portal }).select("externalJobId").lean(),
+    // Sent applications count only for 15 days (after that the job may be applied for again); drafts and queued ones always count.
+    Job.find({ _id: { $in: apps.filter((a) => a.status !== "APPLIED" || (a.appliedAt && a.appliedAt.getTime() >= Date.now() - APPLIED_WINDOW_MS)).map((a) => a.jobId) }, source: portal }).select("externalJobId").lean(),
     Job.find({ _id: { $in: unfinished.map((a) => a.jobId) }, source: portal }).lean(),
   ]);
   const retryJobs: ApplyJobCard[] = unfinished
@@ -145,6 +194,7 @@ export async function planApply(candidateId: string, portal: string): Promise<Ap
   return {
     searches,
     runTarget: RUN_TARGET,
+    remoteOnly: candidate.remotePreference === "REMOTE",
     remaining,
     excludeKeywords: profile.excludeKeywords,
     candidate: {
@@ -155,8 +205,10 @@ export async function planApply(candidateId: string, portal: string): Promise<Ap
       linkedinUrl: candidate.linkedinUrl,
       portfolioUrl: candidate.portfolioUrl,
       githubUrl: candidate.githubUrl,
+      yearsOfExperience: candidate.yearsOfExperience,
     },
-    appliedIds: jobs.map((j) => j.externalJobId),
+    // Jobs the resume was already found not to fit are not looked at again either.
+    appliedIds: [...jobs.map((j) => j.externalJobId), ...(await SkippedJob.find({ candidateId, portal }).select("externalJobId").lean()).map((j) => j.externalJobId)],
     retryJobs,
   };
 }
@@ -211,7 +263,7 @@ export interface JobResult {
 }
 
 /** Records what happened to one job. Returns whether the run should stop and how many applications are left today. */
-export async function recordResult(candidateId: string, userId: string, portal: string, job: JobResult, outcome: string, reason?: string, pageUrl?: string) {
+export async function recordResult(candidateId: string, userId: string, portal: string, job: JobResult, outcome: string, reason?: string, pageUrl?: string, screenshotBase64?: string) {
   const title = (job.title || "Untitled job").slice(0, 300);
   const company = job.company?.slice(0, 200);
 
@@ -261,11 +313,21 @@ export async function recordResult(candidateId: string, userId: string, portal: 
     );
     // A company name learned later replaces the placeholder.
     if (company && jobDoc.company === "Unknown company") await Job.updateOne({ _id: jobDoc._id }, { $set: { company } });
+    // A picture of the confirmation page is kept as proof (JPEG only, size-capped). A bad or missing image never loses the application.
+    let proofUrl: string | undefined;
+    if (screenshotBase64 && screenshotBase64.length < 4_000_000) {
+      try {
+        const bytes = Buffer.from(screenshotBase64, "base64");
+        if (bytes[0] === 0xff && bytes[1] === 0xd8) proofUrl = (await saveFile(bytes, { subdir: `proofs/${candidateId}`, extension: "jpg" })).url;
+      } catch {
+        /* proof is optional */
+      }
+    }
     // The Application is only created here, once the application has really gone through.
     await Application.updateOne(
       { candidateId, jobId: jobDoc._id },
       {
-        $set: { status: "APPLIED", appliedAt: now, appliedBy: userId, automationStatus: "SUBMITTED", ...(pageUrl && /^https?:/i.test(pageUrl) ? { "confirmationData.submittedUrl": pageUrl.slice(0, 800) } : {}) },
+        $set: { status: "APPLIED", appliedAt: now, appliedBy: userId, automationStatus: "SUBMITTED", ...(proofUrl ? { applicationProofScreenshot: proofUrl } : {}), ...(pageUrl && /^https?:/i.test(pageUrl) ? { "confirmationData.submittedUrl": pageUrl.slice(0, 800) } : {}) },
         $unset: { failureReason: "" },
         $setOnInsert: { recruiterId: candidate?.assignedRecruiterId ?? userId },
         $push: { timeline: { status: "APPLIED", note: `Applied automatically on ${portalName}`, changedAt: now } },
@@ -273,6 +335,11 @@ export async function recordResult(candidateId: string, userId: string, portal: 
       { upsert: true }
     );
     await AutoApplyProfile.updateOne({ candidateId }, { $inc: { appliedToday: 1 }, $set: { lastRunAt: now } });
+  }
+
+  // A job the resume does not fit is remembered (no Application, no draft) so it is not checked again.
+  if (outcome === "SKIPPED" && /^not a match/i.test(reason ?? "")) {
+    await SkippedJob.updateOne({ candidateId, portal, externalJobId: job.id }, { $set: { reason: reason?.slice(0, 300) } }, { upsert: true }).catch(() => undefined);
   }
 
   if (outcome !== "APPLIED") await PortalJobClaim.deleteOne({ candidateId, portal, externalJobId: job.id });
@@ -287,10 +354,19 @@ export async function recordResult(candidateId: string, userId: string, portal: 
   );
 
   const snap = await PortalSnapshot.findOne({ candidateId, portal }).select("apply.state apply.applied");
-  const profile = await AutoApplyProfile.findOne({ candidateId }).select("dailyApplyLimit appliedToday");
-  const leftToday = profile ? dailyCap(profile.dailyApplyLimit) - profile.appliedToday : 0;
+  const leftToday = NO_DAILY_LIMIT;
   // Each run counts its own applications against the run target; the server only knows today's cap, shared by every run.
   return { stop: snap?.apply?.state === "STOPPING", remaining: leftToday };
+}
+
+/** The text of the same resume loadCandidateResume attaches (the chosen base resume, else the newest), for comparing it with a job. */
+export async function loadResumeText(candidateId: string): Promise<string> {
+  const profile = await AutoApplyProfile.findOne({ candidateId }).select("baseResumeId");
+  const chosen = profile?.baseResumeId ? await Resume.findById(profile.baseResumeId).select("extractedText tailoredContent") : null;
+  const newest = chosen ?? (await Resume.findOne({ candidateId }).sort({ isTailored: 1, createdAt: -1 }).select("extractedText tailoredContent"));
+  const text = newest?.tailoredContent || newest?.extractedText;
+  if (text) return text;
+  return (await Candidate.findById(candidateId).select("resumeText"))?.resumeText ?? "";
 }
 
 /** The candidate's own resume file (the one chosen in their Auto-apply settings, else the newest uploaded one), for the extension to attach. */
