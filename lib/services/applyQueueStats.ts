@@ -2,7 +2,7 @@ import { Types } from "mongoose";
 import { connectDB } from "@/lib/db/mongodb";
 import { Application } from "@/lib/models/Application";
 import { User } from "@/lib/models/User";
-import type { Role } from "@/lib/models/enums";
+import { byCandidateFilter, type ScopeUser } from "@/lib/auth/scope";
 
 export interface ApplyCounts {
   today: number;
@@ -16,15 +16,16 @@ export interface ApplyQueueSummary {
   queue: { ready: number; inBrowser: number; needsPreparing: number };
   /** What the signed-in person has submitted. */
   me: ApplyCounts;
-  /** Admins only: every team member's numbers, and which candidates got the most applications. */
+  /** Admins only: the numbers of everyone applying for the candidates they may see, and which candidates got the most applications. */
   members?: Array<ApplyCounts & { userId: string; name: string }>;
   topCandidates?: Array<{ candidateId: string; name: string; week: number; total: number }>;
 }
 
 const ZERO: ApplyCounts = { today: 0, week: 0, month: 0, total: 0 };
 
-export async function getApplyQueueSummary(userId: string, role: Role, candidateId?: string): Promise<ApplyQueueSummary> {
+export async function getApplyQueueSummary(user: ScopeUser): Promise<ApplyQueueSummary> {
   await connectDB();
+  const { sub: userId, role } = user;
   const now = new Date();
   const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const daysAgo = (n: number) => new Date(startOfDay.getTime() - n * 86_400_000);
@@ -37,9 +38,11 @@ export async function getApplyQueueSummary(userId: string, role: Role, candidate
     total: { $sum: 1 },
     _id: key,
   });
-  // A candidate login sees only their own applications, never the team's numbers.
-  const scope = role === "CANDIDATE" ? { candidateId: new Types.ObjectId(candidateId) } : {};
-  const applied = { appliedBy: { $exists: true }, appliedAt: { $exists: true }, ...scope };
+  // Applications of the candidates this person may work on. What staff applied to themselves always counts as theirs, even
+  // after the candidate was given to someone else; a candidate login only ever sees its own record.
+  const scope = await byCandidateFilter(user);
+  const inScope = { appliedBy: { $exists: true }, appliedAt: { $exists: true }, ...scope };
+  const applied = role === "CANDIDATE" ? inScope : { $or: [inScope, { appliedBy: new Types.ObjectId(userId), appliedAt: { $exists: true } }] };
   const isAdmin = role === "ADMIN" || role === "SUPER_ADMIN";
 
   const [ready, inBrowser, needsPreparing, perMember] = await Promise.all([
@@ -58,7 +61,7 @@ export async function getApplyQueueSummary(userId: string, role: Role, candidate
   const [users, perCandidate] = await Promise.all([
     User.find({ _id: { $in: perMember.map((m) => m._id) } }).select("name email").lean<Array<{ _id: Types.ObjectId; name?: string; email?: string }>>(),
     Application.aggregate<{ _id: Types.ObjectId; week: number; total: number; name?: string[] }>([
-      { $match: applied },
+      { $match: inScope },
       { $group: { _id: "$candidateId", week: { $sum: { $cond: [{ $gte: ["$appliedAt", week] }, 1, 0] } }, total: { $sum: 1 } } },
       { $sort: { week: -1, total: -1 } },
       { $limit: 10 },

@@ -4,7 +4,7 @@ export interface ITask extends Document {
   assignedTo: Types.ObjectId;
   title: string;
   description?: string;
-  entityType?: "CANDIDATE" | "JOB" | "APPLICATION" | "CLIENT";
+  entityType?: "CANDIDATE" | "JOB" | "APPLICATION";
   entityId?: Types.ObjectId;
   dueDate?: Date;
   priority: "LOW" | "MEDIUM" | "HIGH";
@@ -20,7 +20,7 @@ const TaskSchema = new Schema<ITask>(
     assignedTo: { type: Schema.Types.ObjectId, ref: "User", required: true },
     title: { type: String, required: true },
     description: String,
-    entityType: { type: String, enum: ["CANDIDATE", "JOB", "APPLICATION", "CLIENT"] },
+    entityType: { type: String, enum: ["CANDIDATE", "JOB", "APPLICATION"] },
     entityId: Schema.Types.ObjectId,
     dueDate: Date,
     priority: { type: String, enum: ["LOW", "MEDIUM", "HIGH"], default: "MEDIUM" },

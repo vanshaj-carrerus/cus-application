@@ -22,7 +22,6 @@ export interface IngestResult {
   jobsInvalid: number;
   applicationsCreated: number;
   applicationsSkippedExisting: number;
-  applicationsSkippedNoRecruiter: number;
   applicationsSkippedDailyLimit: number;
   /** Applications created by this run, still to be prepared (resume + cover letter). */
   applicationIds: string[];
@@ -83,7 +82,7 @@ async function upsertJob(raw: RawJSearchJob): Promise<{ job: IJob | null; create
   return { job: created, created: true, invalid: false };
 }
 
-export async function ingestJobsForProfile(profileId: string): Promise<IngestResult> {
+export async function ingestJobsForProfile(profileId: string, requestedBy: string): Promise<IngestResult> {
   await connectDB();
 
   const profile = await AutoApplyProfile.findById(profileId);
@@ -110,7 +109,6 @@ export async function ingestJobsForProfile(profileId: string): Promise<IngestRes
     jobsInvalid: 0,
     applicationsCreated: 0,
     applicationsSkippedExisting: 0,
-    applicationsSkippedNoRecruiter: 0,
     applicationsSkippedDailyLimit: 0,
     applicationIds: [],
   };
@@ -149,15 +147,10 @@ export async function ingestJobsForProfile(profileId: string): Promise<IngestRes
         continue;
       }
 
-      if (!candidate.assignedRecruiterId) {
-        result.applicationsSkippedNoRecruiter++;
-        continue;
-      }
-
       const application = await Application.create({
         candidateId: candidate._id,
         jobId: job._id,
-        recruiterId: candidate.assignedRecruiterId,
+        recruiterId: candidate.assignedRecruiterId ?? requestedBy,
         status: "PENDING_MATCHING",
         automationStatus: "QUEUED",
         resumeVersionId: profile.baseResumeId,

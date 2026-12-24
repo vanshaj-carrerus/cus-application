@@ -41,7 +41,7 @@ components/         layout/ (sidebar, topbar, nav-items), shared/ (apply panels,
                     saved-answers, site-accounts, helper-setup), ui/
 lib/
   models/           Mongoose models + enums.ts (roles, statuses, PERMISSIONS)
-  auth/             session, rbac, current-user, applicationAccess
+  auth/             session, rbac (what a role can do), scope (whose records), current-user
   api/              handler.ts (withAuth), helperAuth.ts (Bearer-token auth for extension)
   services/         Business logic (matching, tailoring, analytics, portal apply/sync, …)
   automation/       Form-filling + AI decision logic (shared with the extension)
@@ -60,14 +60,18 @@ scripts/            seed.ts, build-extension.mjs
 
 ## 4. Roles & permissions
 
-Roles (`lib/models/enums.ts`): `SUPER_ADMIN, ADMIN, RECRUITER, HIRING_MANAGER, CANDIDATE, CLIENT`.
-A `PERMISSIONS` map (`jobs:read|write|sync`, `candidates:*`, `matching:*`, `applications:read|write|approve`, `resumes:*`, `analytics:read`, `ai:copilot`, `admin:manage`, `clients:*`, `autoapply:manage`, `assist:use`) is checked by `hasPermission`/`assertPermission` (`lib/auth/rbac.ts`). `CANDIDATE` users link to a `Candidate` via `User.candidateId` and may only act on themselves (`assist:use`, `applications:read`).
+Roles (`lib/models/enums.ts`): `SUPER_ADMIN, ADMIN, RECRUITER, HIRING_MANAGER, CANDIDATE`.
+A `PERMISSIONS` map (`jobs:read|write|sync`, `candidates:*`, `matching:*`, `applications:read|write|approve`, `resumes:*`, `analytics:read`, `ai:copilot`, `admin:manage`, `autoapply:manage`, `assist:use`) is checked by `hasPermission`/`assertPermission` (`lib/auth/rbac.ts`). `CANDIDATE` users link to a `Candidate` via `User.candidateId` and may only act on themselves (`assist:use`, `applications:read`).
+
+Permissions say *what* a role can do; `lib/auth/scope.ts` says *to whom*. `SUPER_ADMIN`: everyone. `ADMIN`: candidates assigned to them or to a recruiter/hiring manager in the departments and teams they handle, and those people's accounts. `RECRUITER`/`HIRING_MANAGER`: candidates assigned to them. **Every route that touches a candidate or anything carrying a `candidateId` must call `assertCandidateAccess`/`canAccessCandidate` (async: await it) or filter with `candidateFilter`/`byCandidateFilter`.** Jobs are shared by all staff.
+
+Departments and teams (`Department`, `Team`, managed by super admins in Users & roles) are referenced from `User.departmentIds`/`teamIds`: membership for employees, responsibility for admins. A team belongs to one department; handling a department covers its teams. `Candidate.assigneeIds` holds everyone assigned, `assignedRecruiterId` the main one; only `assignmentService.ts` changes them.
 
 Auth paths: `proxy.ts` verifies the session cookie and injects `x-user-id/role/email` headers; `/login` and `/api/auth/login` are public; `/api/helper/applications/*` bypasses the cookie and uses its own Bearer token (`withHelperAuth`, SHA-256-hashed `HelperToken`, one per paired browser).
 
 ## 5. Data model (Mongoose, `lib/models/`)
 
-- **Users/orgs:** `User`, `Client`, `Company`, `AuditLog`, `Notification`, `Task`
+- **Users/orgs:** `User`, `Department`, `Team`, `Company`, `AuditLog`, `Notification`, `Task`
 - **Jobs:** `Job` (externalJobId+source, AI analysis, quality score, difficulty), `SyncLog`, `JobMatch` (scored candidate↔job fit)
 - **Candidates:** `Candidate` (profile, experience/education, skills, work-authorization, address, preferred roles/locations, AI profile, cached `applicationDossier`), `Resume` (versions, tailored), `AutoApplyProfile` (keywords, locations, daily limit, must-have flags)
 - **Applications:** `Application` (status pipeline `PENDING_MATCHING → … → APPLIED → SCREENING → INTERVIEW → OFFER → HIRED/REJECTED/WITHDRAWN`, plus separate `automationStatus`: `NOT_QUEUED … READY_TO_APPLY, APPLY_REQUESTED, SUBMITTED, FAILED`), `ApplicationAttempt` (step log, screenshots, per-board), `Interview`, `Email`
@@ -76,7 +80,7 @@ Auth paths: `proxy.ts` verifies the session cookie and injects `x-user-id/role/e
 
 ## 6. API surface (`app/api/`)
 
-- **Core CRUD:** `jobs`, `candidates`, `applications`, `resumes`, `users`, `dashboard`, `analytics` (+ `ai-insights`, `marketing`), `system/health`, `files/[...path]`, `auth/{login,logout,me}`
+- **Core CRUD:** `jobs`, `candidates`, `applications`, `resumes`, `users`, `invites`, `org/{departments,teams}`, `candidates/[id]/assignees`, `dashboard`, `analytics` (+ `ai-insights`, `marketing`), `system/health`, `files/[...path]`, `auth/{login,logout,me}`
 - **AI:** `ai/{candidate-analysis, job-analysis, resume-analysis, resume-tailor, cover-letter, interview, search}` (natural-language search)
 - **Candidate-scoped:** `candidates/[id]/{analyze, answers, auto-apply-profile, find-jobs, portal-access}`, `candidates/upload-resume`
 - **Application workflow:** `applications/[id]/{prepare, assist, attempts, outcome}`, `applications/counts`

@@ -12,7 +12,6 @@ export interface IApplication extends Document {
   candidateId: Types.ObjectId;
   jobId: Types.ObjectId;
   recruiterId: Types.ObjectId;
-  clientId?: Types.ObjectId;
   matchScore?: number;
   status: ApplicationStatus;
   resumeVersionId?: Types.ObjectId;
@@ -37,7 +36,6 @@ const ApplicationSchema = new Schema<IApplication>(
     candidateId: { type: Schema.Types.ObjectId, ref: "Candidate", required: true },
     jobId: { type: Schema.Types.ObjectId, ref: "Job", required: true },
     recruiterId: { type: Schema.Types.ObjectId, ref: "User", required: true },
-    clientId: { type: Schema.Types.ObjectId, ref: "Client" },
     matchScore: Number,
     status: { type: String, enum: APPLICATION_STATUSES, default: "DRAFT" },
     resumeVersionId: { type: Schema.Types.ObjectId, ref: "Resume" },

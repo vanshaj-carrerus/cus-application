@@ -7,19 +7,25 @@ import { User } from "@/lib/models/User";
 import { Invite } from "@/lib/models/Invite";
 import { HelperToken } from "@/lib/models/HelperToken";
 import { Candidate } from "@/lib/models/Candidate";
+import { Team } from "@/lib/models/Department";
 import { ROLES, type Role } from "@/lib/models/enums";
 import { HttpError, clientIp, escapeRegex } from "@/lib/api/http";
 import { hashPassword } from "@/lib/auth/session";
 import { forgetSessionUser } from "@/lib/auth/current-user";
 import { ensurePermissionsLoaded, hasPermission } from "@/lib/auth/rbac";
 import { EMAIL_PATTERN, ROLE_INFO, STAFF_ROLES, isRole, outranks, roleChangeOptions, roleLabel } from "@/lib/auth/roles";
+import { candidateFilter, inviteFilter, userFilter, type ScopeUser } from "@/lib/auth/scope";
+import { handOverCandidates } from "./assignmentService";
 import { audit, type AccessAuditAction } from "./auditService";
+import { checkUnits, unitLabels, type UnitIds, type UnitRef } from "./orgService";
 
 /**
  * Everything an admin can do to a user account, with the rules that keep it safe:
  *  - you only manage people ranked below you (super admins manage everyone), and never your own role, status or account;
+ *  - admins only see and manage recruiters and hiring managers in the departments and teams they handle, and the logins of
+ *    candidates they may work on (lib/auth/scope.ts); anyone else doesn't exist as far as they can tell;
  *  - there is always at least one active super admin;
- *  - candidate and client logins keep their role; staff can't become candidate logins;
+ *  - candidate logins keep their role; staff can't become candidate logins;
  *  - losing access is immediate: deactivating, deleting and "sign out of all devices" raise the user's token version
  *    (every session they hold stops working) and disconnect their browser extensions.
  */
@@ -33,6 +39,8 @@ export interface Actor {
 
 /** The signed-in person making a change, as the services expect them. */
 export const actorOf = (user: SessionPayload, req: NextRequest): Actor => ({ id: user.sub, role: user.role, name: user.name, ip: clientIp(req) });
+
+const scopeOf = (actor: Pick<Actor, "id" | "role">): ScopeUser => ({ sub: actor.id, role: actor.role });
 
 /** The routes check this too; repeating it here keeps the rule true however these functions get called. */
 export async function assertMayManageUsers(actor: Actor) {
@@ -53,6 +61,10 @@ export interface UserRow {
   deactivatedAt: string | null;
   candidate: { id: string; name: string } | null;
   invitedBy: { id: string; name: string } | null;
+  /** Departments and teams the person is in (for an admin: handles). */
+  units: UnitRef[];
+  /** Staff: how many candidates are assigned to them. */
+  candidates: number;
   extensionConnections: number;
 }
 
@@ -68,6 +80,8 @@ interface LeanUser {
   candidateId?: unknown;
   invitedBy?: unknown;
   tokenVersion?: number;
+  departmentIds?: Types.ObjectId[];
+  teamIds?: Types.ObjectId[];
 }
 
 const iso = (d?: Date | null) => (d ? new Date(d).toISOString() : null);
@@ -80,7 +94,7 @@ function refOf(value: unknown): { id: string; name: string } | null {
   return v._id ? { id: String(v._id), name: v.name ?? "" } : null;
 }
 
-const ROW_FIELDS = "name email role isActive lastLoginAt createdAt deactivatedAt candidateId invitedBy";
+const ROW_FIELDS = "name email role isActive lastLoginAt createdAt deactivatedAt candidateId invitedBy departmentIds teamIds";
 
 async function connectionCounts(ids: Types.ObjectId[]): Promise<Map<string, number>> {
   if (!ids.length) return new Map();
@@ -91,7 +105,26 @@ async function connectionCounts(ids: Types.ObjectId[]): Promise<Map<string, numb
   return new Map(rows.map((r) => [String(r._id), r.n]));
 }
 
-function toRow(u: LeanUser, connections: number): UserRow {
+/** How many candidates each of these people is assigned to. */
+async function candidateCounts(ids: Types.ObjectId[]): Promise<Map<string, number>> {
+  if (!ids.length) return new Map();
+  const rows = await Candidate.aggregate<{ _id: Types.ObjectId; n: number }>([
+    { $match: { $or: [{ assigneeIds: { $in: ids } }, { assignedRecruiterId: { $in: ids } }] } },
+    { $project: { who: { $setUnion: [{ $ifNull: ["$assigneeIds", []] }, { $cond: [{ $ifNull: ["$assignedRecruiterId", false] }, ["$assignedRecruiterId"], []] }] } } },
+    { $unwind: "$who" },
+    { $match: { who: { $in: ids } } },
+    { $group: { _id: "$who", n: { $sum: 1 } } },
+  ]);
+  return new Map(rows.map((r) => [String(r._id), r.n]));
+}
+
+async function toRows(users: LeanUser[]): Promise<UserRow[]> {
+  const ids = users.map((u) => u._id);
+  const [connections, candidates, labels] = await Promise.all([connectionCounts(ids), candidateCounts(ids), unitLabels()]);
+  return users.map((u) => ({ ...toRow(u, connections.get(String(u._id)) ?? 0), units: labels(u), candidates: candidates.get(String(u._id)) ?? 0 }));
+}
+
+function toRow(u: LeanUser, connections: number): Omit<UserRow, "units" | "candidates"> {
   return {
     id: String(u._id),
     name: u.name,
@@ -107,16 +140,21 @@ function toRow(u: LeanUser, connections: number): UserRow {
   };
 }
 
-export async function getUserRow(id: string): Promise<UserRow> {
+export async function getUserRow(actor: Actor, id: string): Promise<UserRow> {
   await connectDB();
-  const u = await User.findOne({ _id: id, ...LIVE }).select(ROW_FIELDS).populate("candidateId", "name").populate("invitedBy", "name").lean<LeanUser>();
-  if (!u) throw new HttpError(404, "User not found. They may have been deleted.");
-  return toRow(u, (await connectionCounts([u._id])).get(String(u._id)) ?? 0);
+  return rowOf(String((await loadUser(actor, id))._id));
 }
 
-export async function userCounts() {
+async function rowOf(id: string): Promise<UserRow> {
+  const u = await User.findOne({ _id: id, ...LIVE }).select(ROW_FIELDS).populate("candidateId", "name").populate("invitedBy", "name").lean<LeanUser>();
+  if (!u) throw new HttpError(404, "User not found. They may have been deleted.");
+  return (await toRows([u]))[0];
+}
+
+/** Accounts per role; `within` limits it to the accounts someone may see. */
+export async function userCounts(within: Record<string, unknown> = {}) {
   const groups = await User.aggregate<{ _id: { role: Role; active: boolean }; n: number }>([
-    { $match: { deletedAt: null } },
+    { $match: { $and: [LIVE, within] } },
     { $group: { _id: { role: "$role", active: { $ne: ["$isActive", false] } }, n: { $sum: 1 } } },
   ]);
   const byRole = Object.fromEntries(ROLES.map((r) => [r, 0])) as Record<Role, number>;
@@ -134,12 +172,20 @@ export async function userCounts() {
   return { total: active + deactivated, active, deactivated, byRole, activeByRole };
 }
 
-export async function listUsers(params: { q?: string; role?: string; status?: string; page?: number; limit?: number }) {
+export async function listUsers(actor: Actor, params: { q?: string; role?: string; status?: string; unit?: string; page?: number; limit?: number }) {
   await connectDB();
   const limit = Math.min(Math.max(Math.trunc(params.limit ?? 25) || 25, 1), 100);
   const page = Math.max(Math.trunc(params.page ?? 1) || 1, 1);
 
-  const filter: Record<string, unknown> = { ...LIVE };
+  const [visible, visibleInvites] = await Promise.all([userFilter(scopeOf(actor)), inviteFilter(scopeOf(actor))]);
+  const filter: Record<string, unknown> = { ...LIVE, $and: [visible] };
+  const [kind, unitId] = params.unit?.split(":") ?? [];
+  if (kind === "none") Object.assign(filter, { "departmentIds.0": { $exists: false }, "teamIds.0": { $exists: false }, role: { $in: ["ADMIN", "RECRUITER", "HIRING_MANAGER"] } });
+  else if (unitId && Types.ObjectId.isValid(unitId)) {
+    // A department includes everyone in its teams.
+    if (kind === "team") filter.teamIds = new Types.ObjectId(unitId);
+    else (filter.$and as unknown[]).push({ $or: [{ departmentIds: unitId }, { teamIds: { $in: await Team.find({ departmentId: unitId }).distinct("_id") } }] });
+  }
   if (params.role === "STAFF") filter.role = { $in: STAFF_ROLES };
   else if (isRole(params.role)) filter.role = params.role;
   if (params.status === "active") filter.isActive = { $ne: false };
@@ -160,13 +206,12 @@ export async function listUsers(params: { q?: string; role?: string; status?: st
       .populate("invitedBy", "name")
       .lean<LeanUser[]>(),
     User.countDocuments(filter),
-    userCounts(),
-    Invite.countDocuments({ kind: "INVITE", acceptedAt: null, revokedAt: null, expiresAt: { $gt: new Date() } }),
+    userCounts(visible),
+    Invite.countDocuments({ $and: [{ kind: "INVITE", acceptedAt: null, revokedAt: null, expiresAt: { $gt: new Date() } }, visibleInvites] }),
   ]);
-  const connections = await connectionCounts(rows.map((r) => r._id));
 
   return {
-    users: rows.map((r) => toRow(r, connections.get(String(r._id)) ?? 0)),
+    users: await toRows(rows),
     total,
     page,
     limit,
@@ -177,9 +222,10 @@ export async function listUsers(params: { q?: string; role?: string; status?: st
 
 export type UserListResult = Awaited<ReturnType<typeof listUsers>>;
 
-async function loadUser(id: string): Promise<LeanUser> {
+/** The account, if it's one the actor may see. */
+export async function loadUser(actor: Pick<Actor, "id" | "role">, id: string): Promise<LeanUser> {
   if (!Types.ObjectId.isValid(id)) throw new HttpError(404, "User not found.");
-  const user = await User.findOne({ _id: id, ...LIVE }).select("name email role isActive candidateId tokenVersion deactivatedAt").lean<LeanUser>();
+  const user = await User.findOne({ $and: [{ _id: id, ...LIVE }, await userFilter(scopeOf(actor))] }).select("name email role isActive candidateId tokenVersion deactivatedAt departmentIds teamIds").lean<LeanUser>();
   if (!user) throw new HttpError(404, "User not found. They may have been deleted.");
   return user;
 }
@@ -211,10 +257,10 @@ async function cancelOpenLinks(userId: Types.ObjectId, actorId: string) {
 
 const describe = (u: Pick<LeanUser, "name" | "email">) => `${u.name} (${u.email})`;
 
-export async function updateUser(actor: Actor, id: string, patch: { name?: string; email?: string; role?: Role; isActive?: boolean }): Promise<UserRow> {
+export async function updateUser(actor: Actor, id: string, patch: { name?: string; email?: string; role?: Role; isActive?: boolean; units?: UnitIds }): Promise<UserRow> {
   await connectDB();
   await assertMayManageUsers(actor);
-  const user = await loadUser(id);
+  const user = await loadUser(actor, id);
   const self = String(user._id) === actor.id;
   if (!self && !outranks(actor.role, user.role)) {
     throw new HttpError(403, `You can't edit a ${roleLabel(user.role)}. Only people ranked above that role can.`);
@@ -241,7 +287,7 @@ export async function updateUser(actor: Actor, id: string, patch: { name?: strin
   if (patch.role !== undefined && patch.role !== user.role) {
     if (self) throw new HttpError(403, "You can't change your own role. Ask another admin to do it.");
     if (!ROLE_INFO[user.role]?.staff) {
-      throw new HttpError(400, `${roleLabel(user.role)} logins keep their role: they belong to their ${user.role === "CANDIDATE" ? "candidate record" : "client"}.`);
+      throw new HttpError(400, "Candidate logins keep their role: they belong to their candidate record.");
     }
     if (!ROLE_INFO[patch.role]?.staff) {
       throw new HttpError(400, `Staff accounts can't become ${roleLabel(patch.role)} logins. Invite the person with that role instead.`);
@@ -250,6 +296,23 @@ export async function updateUser(actor: Actor, id: string, patch: { name?: strin
     await assertKeepsASuperAdmin(user, "change the role of");
     $set.role = patch.role;
     events.push({ action: "USER_ROLE_CHANGED", summary: `Changed ${describe(user)} from ${roleLabel(user.role)} to ${roleLabel(patch.role)}` });
+  }
+
+  const currentUnits: UnitIds = { departmentIds: (user.departmentIds ?? []).map(String), teamIds: (user.teamIds ?? []).map(String) };
+  const role = ($set.role as Role | undefined) ?? user.role;
+  if (patch.units) {
+    if (self) throw new HttpError(403, "You can't change your own departments and teams. Ask a super admin.");
+    if (!ROLE_INFO[role]?.staff) throw new HttpError(400, "Only staff are placed in departments and teams.");
+  }
+  // Super admins aren't placed anywhere: they see everything.
+  if (patch.units || (role === "SUPER_ADMIN" && user.role !== role)) {
+    const units = await checkUnits(actor, role, patch.units ?? currentUnits, currentUnits);
+    const key = (u: UnitIds) => [...u.departmentIds, ...u.teamIds].sort().join();
+    if (key(units) !== key(currentUnits)) {
+      Object.assign($set, units);
+      const labels = (await unitLabels())(units).map((u) => u.label);
+      events.push({ action: "USER_UNITS_CHANGED", summary: labels.length ? `Placed ${describe(user)} in ${labels.join(", ")}` : `Took ${describe(user)} out of every department and team` });
+    }
   }
 
   const wasActive = user.isActive !== false;
@@ -270,7 +333,7 @@ export async function updateUser(actor: Actor, id: string, patch: { name?: strin
 
   const details = [$set.name ? `name to "${$set.name}"` : null, $set.email ? `email to ${$set.email}` : null].filter(Boolean);
   if (details.length) events.unshift({ action: "USER_UPDATED", summary: `Changed ${describe(user)}: ${details.join(", ")}` });
-  if (!events.length) return getUserRow(String(user._id));
+  if (!events.length) return rowOf(String(user._id));
 
   const update: Record<string, unknown> = {};
   if (Object.keys($set).length) update.$set = $set;
@@ -299,13 +362,13 @@ export async function updateUser(actor: Actor, id: string, patch: { name?: strin
   for (const e of events) {
     await audit({ actorId: actor.id, action: e.action, entityType: "USER", entityId: user._id, summary: e.summary, before, after, ip: actor.ip });
   }
-  return getUserRow(String(user._id));
+  return rowOf(String(user._id));
 }
 
 export async function deleteUser(actor: Actor, id: string): Promise<void> {
   await connectDB();
   await assertMayManageUsers(actor);
-  const user = await loadUser(id);
+  const user = await loadUser(actor, id);
   assertManageable(actor, user, "delete");
   await assertKeepsASuperAdmin(user, "delete");
 
@@ -329,12 +392,13 @@ export async function deleteUser(actor: Actor, id: string): Promise<void> {
   forgetSessionUser(String(user._id));
   await disconnectExtensions(user._id);
   await cancelOpenLinks(user._id, actor.id);
+  const handedOver = ROLE_INFO[user.role]?.staff ? await handOverCandidates(user._id, actor.id) : 0;
   await audit({
     actorId: actor.id,
     action: "USER_DELETED",
     entityType: "USER",
     entityId: user._id,
-    summary: `Deleted ${describe(user)}, ${roleLabel(user.role)}`,
+    summary: `Deleted ${describe(user)}, ${roleLabel(user.role)}${handedOver ? `, and took over ${handedOver} candidate${handedOver === 1 ? "" : "s"} nobody else was assigned to` : ""}`,
     before: { name: user.name, email: user.email, role: user.role },
     ip: actor.ip,
   });
@@ -343,7 +407,7 @@ export async function deleteUser(actor: Actor, id: string): Promise<void> {
 export async function signOutEverywhere(actor: Actor, id: string): Promise<{ extensionsDisconnected: number }> {
   await connectDB();
   await assertMayManageUsers(actor);
-  const user = await loadUser(id);
+  const user = await loadUser(actor, id);
   assertManageable(actor, user, "sign out");
   await User.updateOne({ _id: user._id, ...LIVE }, { $inc: { tokenVersion: 1 } });
   forgetSessionUser(String(user._id));
@@ -368,9 +432,9 @@ export interface CandidateOption {
 }
 
 /** Candidates to pick from when inviting someone with the Candidate role, with whether each already has a login or an open invite. */
-export async function candidateOptions(q?: string): Promise<CandidateOption[]> {
+export async function candidateOptions(viewer: ScopeUser, q?: string): Promise<CandidateOption[]> {
   await connectDB();
-  const filter: Record<string, unknown> = {};
+  const filter: Record<string, unknown> = { $and: [await candidateFilter(viewer)] };
   const text = q?.trim().slice(0, 100);
   if (text) {
     const re = new RegExp(escapeRegex(text), "i");

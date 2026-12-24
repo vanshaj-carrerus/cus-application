@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CircleCheck, CircleX, MailPlus, X } from "lucide-react";
 import { invitableRoles } from "@/lib/auth/roles";
+import type { OrgView } from "@/lib/services/orgService";
 import type { UserListResult } from "@/lib/services/userAdminService";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -13,6 +14,7 @@ import { UsersTab } from "./users-tab";
 import { InvitesTab } from "./invites-tab";
 import { PermissionsTab } from "./permissions-tab";
 import { ActivityTab } from "./activity-tab";
+import { OrgTab } from "./org-tab";
 import { api, type Me, type Notify, type SharedLink } from "./shared";
 
 type Counts = UserListResult["counts"];
@@ -24,6 +26,10 @@ export function UserManagement({ me, mailConfigured }: { me: Me; mailConfigured:
   const [inviteOpen, setInviteOpen] = useState(false);
   const [shared, setShared] = useState<SharedLink | null>(null);
   const [counts, setCounts] = useState<Counts | null>(null);
+  const [org, setOrg] = useState<OrgView | null>(null);
+  const [orgError, setOrgError] = useState<string | null>(null);
+  /** The Users tab's department/team filter; the Departments tab sets it too. */
+  const [unit, setUnit] = useState("");
   const canInvite = invitableRoles(me.role).length > 0;
 
   const notify: Notify = useCallback((n) => setNotice({ ...n, id: Date.now() }), []);
@@ -34,6 +40,10 @@ export function UserManagement({ me, mailConfigured }: { me: Me; mailConfigured:
     api<UserListResult>("/api/users?limit=1").then(
       (d) => !cancelled && setCounts(d.counts),
       () => {}
+    );
+    api<OrgView>("/api/org").then(
+      (o) => !cancelled && setOrg(o),
+      (err: Error) => !cancelled && setOrgError(err.message)
     );
     return () => {
       cancelled = true;
@@ -60,7 +70,7 @@ export function UserManagement({ me, mailConfigured }: { me: Me; mailConfigured:
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold text-slate-900">Users &amp; roles</h1>
-          <p className="text-sm text-slate-500">Invite people, change their roles, and control what each role can do.</p>
+          <p className="text-sm text-slate-500">Invite people, place them in departments and teams, and control what each role can do.</p>
         </div>
         <div className="flex items-center gap-3">
           <span
@@ -110,14 +120,27 @@ export function UserManagement({ me, mailConfigured }: { me: Me; mailConfigured:
             Invites
             {!!counts?.pendingInvites && <span className="rounded-full bg-slate-900 px-1.5 text-[10px] font-semibold leading-4 text-white">{counts.pendingInvites}</span>}
           </TabsTrigger>
+          <TabsTrigger value="org">Departments &amp; teams</TabsTrigger>
           <TabsTrigger value="permissions">Roles &amp; permissions</TabsTrigger>
           <TabsTrigger value="activity">Activity</TabsTrigger>
         </TabsList>
         <TabsContent value="users" className="mt-4">
-          <UsersTab me={me} version={version} mailConfigured={mailConfigured} onChanged={changed} notify={notify} showLink={setShared} />
+          <UsersTab org={org} unit={unitExists(org, unit) ? unit : ""} onUnitChange={setUnit} me={me} version={version} mailConfigured={mailConfigured} onChanged={changed} notify={notify} showLink={setShared} />
         </TabsContent>
         <TabsContent value="invites" className="mt-4">
           <InvitesTab me={me} version={version} mailConfigured={mailConfigured} onChanged={changed} notify={notify} showLink={setShared} onInvite={() => setInviteOpen(true)} />
+        </TabsContent>
+        <TabsContent value="org" className="mt-4">
+          <OrgTab
+            org={org}
+            error={orgError}
+            onChanged={changed}
+            notify={notify}
+            onShowPeople={(u) => {
+              setUnit(u);
+              setTab("users");
+            }}
+          />
         </TabsContent>
         <TabsContent value="permissions" className="mt-4">
           <PermissionsTab onChanged={changed} notify={notify} />
@@ -127,10 +150,16 @@ export function UserManagement({ me, mailConfigured }: { me: Me; mailConfigured:
         </TabsContent>
       </Tabs>
 
-      <InviteDialog open={inviteOpen} onOpenChange={setInviteOpen} me={me} mailConfigured={mailConfigured} onInvited={onInvited} />
+      <InviteDialog org={org} open={inviteOpen} onOpenChange={setInviteOpen} me={me} mailConfigured={mailConfigured} onInvited={onInvited} />
       <ShareLinkDialog shared={shared} onClose={() => setShared(null)} />
     </div>
   );
+}
+
+/** False once a filtered department or team has been deleted, so the filter falls back to everyone. */
+function unitExists(org: OrgView | null, unit: string) {
+  if (!org || unit === "none") return true;
+  return org.departments.some((d) => `department:${d.id}` === unit || d.teams.some((t) => `team:${t.id}` === unit));
 }
 
 function Stat({ label, value }: { label: string; value: number | null | undefined }) {

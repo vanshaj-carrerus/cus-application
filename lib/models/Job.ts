@@ -32,7 +32,6 @@ export interface IJob extends Document {
   title: string;
   company: string;
   companyId?: Types.ObjectId;
-  clientId?: Types.ObjectId;
   description: string;
   location?: string;
   city?: string;
@@ -71,7 +70,6 @@ const JobSchema = new Schema<IJob>(
     title: { type: String, required: true, trim: true },
     company: { type: String, required: true, trim: true },
     companyId: { type: Schema.Types.ObjectId, ref: "Company" },
-    clientId: { type: Schema.Types.ObjectId, ref: "Client" },
     description: { type: String, required: true },
     location: String,
     city: String,

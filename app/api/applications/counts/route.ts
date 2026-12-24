@@ -3,12 +3,12 @@ import { Types } from "mongoose";
 import { withAuth } from "@/lib/api/handler";
 import { connectDB } from "@/lib/db/mongodb";
 import { Application } from "@/lib/models/Application";
-import { canWorkOnCandidate } from "@/lib/auth/applicationAccess";
+import { canAccessCandidate } from "@/lib/auth/scope";
 
 /** Where one candidate's applications stand, as counts (cheap; used on the candidate page instead of loading every row). */
 export const GET = withAuth(async (req: NextRequest, { user }) => {
   const candidateId = req.nextUrl.searchParams.get("candidateId") ?? user.candidateId;
-  if (!candidateId || !Types.ObjectId.isValid(candidateId) || !canWorkOnCandidate(user, candidateId)) return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
+  if (!candidateId || !Types.ObjectId.isValid(candidateId) || !(await canAccessCandidate(user, candidateId))) return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
   await connectDB();
   const rows = await Application.aggregate<{ _id: { automation: string; status: string }; n: number }>([
     { $match: { candidateId: new Types.ObjectId(candidateId) } },

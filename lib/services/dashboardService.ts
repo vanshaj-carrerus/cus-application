@@ -4,7 +4,7 @@ import { Application } from "@/lib/models/Application";
 import { Interview } from "@/lib/models/Interview";
 import { Candidate } from "@/lib/models/Candidate";
 import { Job } from "@/lib/models/Job";
-import type { Role } from "@/lib/models/enums";
+import { byCandidateFilter, candidateFilter, type ScopeUser } from "@/lib/auth/scope";
 
 export interface DashboardPriority {
   id: string;
@@ -22,7 +22,7 @@ export interface DashboardPriority {
  * for the command center itself (cost control, section 45). AI is only used
  * upstream to produce the match scores / analyses this reads.
  */
-export async function getCommandCenter(userId: string, role: Role) {
+export async function getCommandCenter(user: ScopeUser) {
   await connectDB();
 
   const since3Days = new Date(Date.now() - 3 * 86400000);
@@ -31,7 +31,8 @@ export async function getCommandCenter(userId: string, role: Role) {
   const endOfToday = new Date();
   endOfToday.setHours(23, 59, 59, 999);
 
-  const recruiterFilter = role === "RECRUITER" ? { recruiterId: userId } : {};
+  // Only candidates this person may work on. Jobs are shared by everyone.
+  const [mine, theirs] = await Promise.all([candidateFilter(user), byCandidateFilter(user)]);
 
   const [
     highMatchCandidates,
@@ -41,15 +42,15 @@ export async function getCommandCenter(userId: string, role: Role) {
     uncontactedCandidates,
     difficultJobs,
   ] = await Promise.all([
-    JobMatch.countDocuments({ overallScore: { $gte: 85 } }),
-    JobMatch.aggregate([{ $match: { overallScore: { $gte: 90 } } }, { $group: { _id: "$jobId" } }, { $count: "count" }]),
-    Application.countDocuments({ ...recruiterFilter, status: { $in: ["PENDING_APPROVAL", "SUBMITTED"] } }),
-    Interview.countDocuments({ scheduledAt: { $gte: startOfToday, $lte: endOfToday }, status: "SCHEDULED" }),
-    Candidate.countDocuments({ lastContactedAt: { $exists: false }, createdAt: { $lte: since3Days } }),
+    JobMatch.countDocuments({ ...theirs, overallScore: { $gte: 85 } }),
+    JobMatch.aggregate([{ $match: { ...theirs, overallScore: { $gte: 90 } } }, { $group: { _id: "$jobId" } }, { $count: "count" }]),
+    Application.countDocuments({ ...theirs, status: { $in: ["PENDING_APPROVAL", "SUBMITTED"] } }),
+    Interview.countDocuments({ ...theirs, scheduledAt: { $gte: startOfToday, $lte: endOfToday }, status: "SCHEDULED" }),
+    Candidate.countDocuments({ ...mine, lastContactedAt: { $exists: false }, createdAt: { $lte: since3Days } }),
     Job.countDocuments({ aiDifficulty: { $in: ["DIFFICULT", "VERY_DIFFICULT"] }, status: "ACTIVE" }),
   ]);
 
-  const topMatches = await JobMatch.find({ overallScore: { $gte: 85 } })
+  const topMatches = await JobMatch.find({ ...theirs, overallScore: { $gte: 85 } })
     .sort({ overallScore: -1 })
     .limit(5)
     .populate("candidateId", "name")

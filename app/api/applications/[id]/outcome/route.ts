@@ -4,7 +4,7 @@ import { withAuth } from "@/lib/api/handler";
 import { connectDB } from "@/lib/db/mongodb";
 import { Application } from "@/lib/models/Application";
 import { AutoApplyProfile } from "@/lib/models/AutoApplyProfile";
-import { canWorkOnCandidate } from "@/lib/auth/applicationAccess";
+import { canAccessCandidate } from "@/lib/auth/scope";
 
 const bodySchema = z.object({
   /** APPLIED: the marketer submitted it (the assistant didn't see a confirmation page). RESET: put it back in the queue. */
@@ -19,7 +19,7 @@ export const POST = withAuth(async (req: NextRequest, { params, user }) => {
   const { outcome, note } = parsed.data;
 
   const application = await Application.findById(params.id);
-  if (!application || !canWorkOnCandidate(user, application.candidateId)) return NextResponse.json({ error: "Application not found" }, { status: 404 });
+  if (!application || !(await canAccessCandidate(user, application.candidateId))) return NextResponse.json({ error: "Application not found" }, { status: 404 });
 
   if (outcome === "APPLIED") {
     if (application.status === "APPLIED" && application.automationStatus === "SUBMITTED") return NextResponse.json({ application });

@@ -5,7 +5,7 @@ import { Application } from "@/lib/models/Application";
 import { Job } from "@/lib/models/Job";
 import { Resume } from "@/lib/models/Resume";
 import type { AutomationStatus } from "@/lib/models/enums";
-import { canWorkOnCandidate } from "@/lib/auth/applicationAccess";
+import { canAccessCandidate } from "@/lib/auth/scope";
 
 // States a marketer can start (or restart) an application from. Anything else is already being worked on or done.
 const STARTABLE = ["READY_TO_APPLY", "AWAITING_REVIEW", "FAILED"];
@@ -14,7 +14,7 @@ const STARTABLE = ["READY_TO_APPLY", "AWAITING_REVIEW", "FAILED"];
 export const POST = withAuth(async (_req: NextRequest, { params, user }) => {
   await connectDB();
   const application = await Application.findById(params.id);
-  if (!application || !canWorkOnCandidate(user, application.candidateId)) return NextResponse.json({ error: "Application not found" }, { status: 404 });
+  if (!application || !(await canAccessCandidate(user, application.candidateId))) return NextResponse.json({ error: "Application not found" }, { status: 404 });
   if (!STARTABLE.includes(application.automationStatus)) {
     return NextResponse.json({ error: `This application is ${application.automationStatus.replace(/_/g, " ").toLowerCase()} and can't be started` }, { status: 409 });
   }
@@ -41,7 +41,7 @@ export const POST = withAuth(async (_req: NextRequest, { params, user }) => {
 export const DELETE = withAuth(async (_req: NextRequest, { params, user }) => {
   await connectDB();
   const owned = await Application.findById(params.id).select("candidateId");
-  if (!owned || !canWorkOnCandidate(user, owned.candidateId)) return NextResponse.json({ error: "Nothing to cancel" }, { status: 409 });
+  if (!owned || !(await canAccessCandidate(user, owned.candidateId))) return NextResponse.json({ error: "Nothing to cancel" }, { status: 409 });
   const updated = await Application.findOneAndUpdate(
     { _id: params.id, automationStatus: "APPLY_REQUESTED" },
     { $set: { automationStatus: "READY_TO_APPLY" }, $unset: { assist: 1 } },

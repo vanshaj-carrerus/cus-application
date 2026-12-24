@@ -1,10 +1,12 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { withAuth } from "@/lib/api/handler";
+import { assertCandidateAccess } from "@/lib/auth/scope";
 import { connectDB } from "@/lib/db/mongodb";
 import { AnswerError, deleteAnswer, updateAnswer } from "@/lib/services/savedAnswerService";
 
-export const PATCH = withAuth(async (req: NextRequest, { params }) => {
+export const PATCH = withAuth(async (req: NextRequest, { params, user }) => {
   await connectDB();
+  await assertCandidateAccess(user, params.id);
   try {
     return NextResponse.json({ answer: await updateAnswer(params.id, params.answerId, await req.json().catch(() => ({})), "STAFF") });
   } catch (err) {
@@ -13,8 +15,9 @@ export const PATCH = withAuth(async (req: NextRequest, { params }) => {
   }
 }, "candidates:write");
 
-export const DELETE = withAuth(async (_req: NextRequest, { params }) => {
+export const DELETE = withAuth(async (_req: NextRequest, { params, user }) => {
   await connectDB();
+  await assertCandidateAccess(user, params.id);
   try {
     await deleteAnswer(params.id, params.answerId);
     return NextResponse.json({ deleted: true });

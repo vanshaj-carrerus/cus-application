@@ -16,8 +16,8 @@ function greeting() {
 export default async function DashboardPage() {
   const user = await getCurrentUser();
   if (!user) return null;
-  const data = await getCommandCenter(user.sub, user.role);
-  const apply = await getApplyQueueSummary(user.sub, user.role);
+  const data = await getCommandCenter(user);
+  const apply = await getApplyQueueSummary(user);
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6">

@@ -1,5 +1,9 @@
 import { Types } from "mongoose";
 import { AuditLog } from "@/lib/models/AuditLog";
+import { Candidate } from "@/lib/models/Candidate";
+import { Invite } from "@/lib/models/Invite";
+import { User } from "@/lib/models/User";
+import { candidateFilter, inviteFilter, userFilter, type ScopeUser } from "@/lib/auth/scope";
 
 /** The account and permission events recorded for Users & roles → Activity. */
 export const ACCESS_AUDIT_ACTIONS = [
@@ -17,10 +21,13 @@ export const ACCESS_AUDIT_ACTIONS = [
   "PASSWORD_RESET_COMPLETED",
   "PORTAL_LOGIN_SET",
   "PERMISSIONS_CHANGED",
+  "USER_UNITS_CHANGED",
+  "ORG_CHANGED",
+  "CANDIDATE_ASSIGNED",
 ] as const;
 export type AccessAuditAction = (typeof ACCESS_AUDIT_ACTIONS)[number];
 
-export const ACCESS_ENTITY_TYPES = ["USER", "INVITE", "PERMISSIONS"] as const;
+export const ACCESS_ENTITY_TYPES = ["USER", "INVITE", "PERMISSIONS", "ORG", "CANDIDATE"] as const;
 export type AccessEntityType = (typeof ACCESS_ENTITY_TYPES)[number];
 
 export interface AuditEntry {
@@ -63,9 +70,18 @@ export interface ActivityItem {
 }
 
 /** Newest first. `before` is the createdAt of the last item already shown (for "Load more"). */
-export async function listAccessActivity(opts: { limit?: number; before?: Date }): Promise<{ items: ActivityItem[]; nextBefore: string | null }> {
+export async function listAccessActivity(viewer: ScopeUser, opts: { limit?: number; before?: Date }): Promise<{ items: ActivityItem[]; nextBefore: string | null }> {
   const limit = Math.min(Math.max(opts.limit ?? 50, 1), 100);
   const filter: Record<string, unknown> = { entityType: { $in: ACCESS_ENTITY_TYPES } };
+  if (viewer.role !== "SUPER_ADMIN") {
+    // What they did themselves, and what happened to the accounts, invites and candidates they may see.
+    const [users, invites, candidates] = await Promise.all([
+      userFilter(viewer).then((f) => User.find(f).distinct("_id")),
+      inviteFilter(viewer).then((f) => Invite.find(f).distinct("_id")),
+      candidateFilter(viewer).then((f) => Candidate.find(f).distinct("_id")),
+    ]);
+    filter.$or = [{ userId: viewer.sub }, { entityId: { $in: [...users, ...invites, ...candidates] } }];
+  }
   if (opts.before && !Number.isNaN(opts.before.getTime())) filter.createdAt = { $lt: opts.before };
 
   const rows = await AuditLog.find(filter)

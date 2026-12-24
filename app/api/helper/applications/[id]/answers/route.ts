@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { withHelperAuth } from "@/lib/api/helperAuth";
+import { canAccessCandidate } from "@/lib/auth/scope";
 import { connectDB } from "@/lib/db/mongodb";
 import { Application } from "@/lib/models/Application";
 import { Candidate } from "@/lib/models/Candidate";
@@ -23,7 +24,7 @@ type Body =
 export const POST = withHelperAuth(async (req, { params, user }) => {
   await connectDB();
   const application = await Application.findOne({ _id: params.id, automationStatus: "IN_PROGRESS", "assist.requestedBy": user.sub });
-  if (!application) return NextResponse.json({ error: "Not open for this helper" }, { status: 404 });
+  if (!application || (user.role !== "CANDIDATE" && !(await canAccessCandidate(user, application.candidateId)))) return NextResponse.json({ error: "Not open for this helper" }, { status: 404 });
   const [candidate, job] = await Promise.all([Candidate.findById(application.candidateId), Job.findById(application.jobId)]);
   if (!candidate || !job) return NextResponse.json({ error: "Candidate or job missing" }, { status: 404 });
 

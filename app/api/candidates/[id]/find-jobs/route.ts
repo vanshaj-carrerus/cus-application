@@ -4,7 +4,7 @@ import { withAuth } from "@/lib/api/handler";
 import { connectDB } from "@/lib/db/mongodb";
 import { Candidate } from "@/lib/models/Candidate";
 import { Application } from "@/lib/models/Application";
-import { canWorkOnCandidate } from "@/lib/auth/applicationAccess";
+import { canAccessCandidate } from "@/lib/auth/scope";
 import { findJobsForCandidate } from "@/lib/services/jobIngestionService";
 import { prepareApplications } from "@/lib/services/resumeTailorService";
 
@@ -38,7 +38,7 @@ export const POST = withAuth(async (req: NextRequest, { params, user }) => {
   await connectDB();
   const parsed = bodySchema.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) return NextResponse.json({ error: "Give at least one job title, a count (1-100) and how recent the jobs should be" }, { status: 400 });
-  if (!canWorkOnCandidate(user, params.id) || !(await Candidate.exists({ _id: params.id }))) return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
+  if (!(await canAccessCandidate(user, params.id)) || !(await Candidate.exists({ _id: params.id }))) return NextResponse.json({ error: "Candidate not found" }, { status: 404 });
 
   const isCandidate = user.role === "CANDIDATE";
   const maxCount = isCandidate ? MAX_PER_SEARCH.candidate : MAX_PER_SEARCH.staff;

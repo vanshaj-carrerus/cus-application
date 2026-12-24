@@ -17,6 +17,7 @@ interface CandidateRow {
   yearsOfExperience?: number;
   careerLevel?: string;
   status: string;
+  assignees?: Array<{ id: string; name: string }>;
 }
 
 export default function CandidatesPage() {
@@ -95,7 +96,7 @@ export default function CandidatesPage() {
       ) : candidates.length === 0 ? (
         <Card>
           <CardContent className="p-8 text-center text-sm text-slate-500">
-            No candidates yet. Upload a resume to add your first candidate.
+            {q ? "No candidates match." : "No candidates here yet. You see the candidates assigned to you; upload a resume to add one."}
           </CardContent>
         </Card>
       ) : (
@@ -109,6 +110,7 @@ export default function CandidatesPage() {
                     <div className="text-xs text-slate-500">
                       {c.location || "Location unknown"} {c.yearsOfExperience != null && `· ${c.yearsOfExperience} yrs`} {c.careerLevel && `· ${c.careerLevel}`}
                     </div>
+                    <div className="text-xs text-slate-500">{c.assignees?.length ? `Assigned to ${c.assignees.map((a) => a.name).join(", ")}` : <span className="text-amber-700">Not assigned to anyone</span>}</div>
                   </div>
                   <div className="flex flex-wrap gap-1">
                     {c.skills.slice(0, 5).map((s) => (

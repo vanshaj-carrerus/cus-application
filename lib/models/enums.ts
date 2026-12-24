@@ -4,7 +4,6 @@ export const ROLES = [
   "RECRUITER",
   "HIRING_MANAGER",
   "CANDIDATE",
-  "CLIENT",
 ] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -158,25 +157,23 @@ export type OwnerType = (typeof OWNER_TYPES)[number];
 // Admins can change it in Users & roles → Roles & permissions; the changes are stored as overrides
 // (RolePermission) on top of these defaults, and lib/auth/rbac.ts applies them.
 export const PERMISSIONS = {
-  "jobs:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER", "CLIENT"],
+  "jobs:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER"],
   "jobs:write": ["SUPER_ADMIN", "ADMIN", "RECRUITER"],
   "jobs:sync": ["SUPER_ADMIN", "ADMIN"],
   "candidates:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER"],
   "candidates:write": ["SUPER_ADMIN", "ADMIN", "RECRUITER"],
   "matching:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER"],
   "matching:write": ["SUPER_ADMIN", "ADMIN", "RECRUITER"],
-  "applications:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER", "CLIENT", "CANDIDATE"],
+  "applications:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER", "CANDIDATE"],
   "applications:write": ["SUPER_ADMIN", "ADMIN", "RECRUITER"],
   "applications:approve": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER"],
   "resumes:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER"],
   "resumes:write": ["SUPER_ADMIN", "ADMIN", "RECRUITER"],
-  "analytics:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER", "CLIENT"],
+  "analytics:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER"],
   "ai:copilot": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER"],
   "admin:manage": ["SUPER_ADMIN", "ADMIN"],
   // Invite, edit, deactivate and delete users. Whom a person may manage also depends on rank (lib/auth/roles.ts).
   "users:manage": ["SUPER_ADMIN", "ADMIN"],
-  "clients:read": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "HIRING_MANAGER"],
-  "clients:write": ["SUPER_ADMIN", "ADMIN"],
   "autoapply:manage": ["SUPER_ADMIN", "ADMIN", "RECRUITER"],
   // Find jobs, prepare, apply (through the browser extension) and record applications. Candidates may do this for themselves only.
   "assist:use": ["SUPER_ADMIN", "ADMIN", "RECRUITER", "CANDIDATE"],

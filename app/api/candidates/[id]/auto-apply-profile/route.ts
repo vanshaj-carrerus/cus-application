@@ -1,16 +1,19 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { withAuth } from "@/lib/api/handler";
+import { assertCandidateAccess } from "@/lib/auth/scope";
 import { connectDB } from "@/lib/db/mongodb";
 import { AutoApplyProfile } from "@/lib/models/AutoApplyProfile";
 
-export const GET = withAuth(async (_req: NextRequest, { params }) => {
+export const GET = withAuth(async (_req: NextRequest, { params, user }) => {
   await connectDB();
+  await assertCandidateAccess(user, params.id);
   const profile = await AutoApplyProfile.findOne({ candidateId: params.id });
   return NextResponse.json({ profile });
 }, "autoapply:manage");
 
-export const PUT = withAuth(async (req: NextRequest, { params }) => {
+export const PUT = withAuth(async (req: NextRequest, { params, user }) => {
   await connectDB();
+  await assertCandidateAccess(user, params.id);
   const body = await req.json();
   const profile = await AutoApplyProfile.findOneAndUpdate(
     { candidateId: params.id },

@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { withAuth } from "@/lib/api/handler";
+import { candidateFilter } from "@/lib/auth/scope";
 import { naturalLanguageCandidateSearch, naturalLanguageJobSearch } from "@/lib/services/naturalLanguageSearchService";
 
 export const POST = withAuth(async (req: NextRequest, { user }) => {
@@ -7,7 +8,7 @@ export const POST = withAuth(async (req: NextRequest, { user }) => {
   if (!query || !entity) return NextResponse.json({ error: "query and entity are required" }, { status: 400 });
 
   if (entity === "candidates") {
-    const result = await naturalLanguageCandidateSearch(query, { userId: user.sub });
+    const result = await naturalLanguageCandidateSearch(query, { userId: user.sub, within: await candidateFilter(user) });
     return NextResponse.json(result);
   }
   const result = await naturalLanguageJobSearch(query, { userId: user.sub });

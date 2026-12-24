@@ -4,6 +4,7 @@ import { Candidate } from "@/lib/models/Candidate";
 import { Application } from "@/lib/models/Application";
 import { Interview } from "@/lib/models/Interview";
 import { AiApiAdapter } from "@/lib/adapters/aiApiAdapter";
+import { byCandidateFilter, candidateFilter, type ScopeUser } from "@/lib/auth/scope";
 
 export interface RecruitmentMetrics {
   jobsImported: number;
@@ -18,16 +19,18 @@ export interface RecruitmentMetrics {
   hireRate: number; // hires / offers
 }
 
-export async function computeRecruitmentMetrics(): Promise<RecruitmentMetrics> {
+/** Counts only candidates the viewer may work on, and their applications. Jobs are shared by everyone. */
+export async function computeRecruitmentMetrics(user: ScopeUser): Promise<RecruitmentMetrics> {
   await connectDB();
+  const [mine, theirs] = await Promise.all([candidateFilter(user), byCandidateFilter(user)]);
 
   const [jobsImported, candidates, applications, interviews, offers, hires] = await Promise.all([
     Job.countDocuments({}),
-    Candidate.countDocuments({}),
-    Application.countDocuments({}),
-    Interview.countDocuments({}),
-    Application.countDocuments({ status: "OFFER" }),
-    Application.countDocuments({ status: "HIRED" }),
+    Candidate.countDocuments(mine),
+    Application.countDocuments(theirs),
+    Interview.countDocuments(theirs),
+    Application.countDocuments({ ...theirs, status: "OFFER" }),
+    Application.countDocuments({ ...theirs, status: "HIRED" }),
   ]);
 
   return {
@@ -44,8 +47,8 @@ export async function computeRecruitmentMetrics(): Promise<RecruitmentMetrics> {
   };
 }
 
-export async function computeRecruitmentAnalytics() {
-  const metrics = await computeRecruitmentMetrics();
+export async function computeRecruitmentAnalytics(user: ScopeUser) {
+  const metrics = await computeRecruitmentMetrics(user);
 
   const topSkills = await Job.aggregate([
     { $unwind: "$skills" },

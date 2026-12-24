@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { withAuth } from "@/lib/api/handler";
+import { assertCandidateAccess, byCandidateFilter } from "@/lib/auth/scope";
 import { connectDB } from "@/lib/db/mongodb";
 import { Application } from "@/lib/models/Application";
 
@@ -7,7 +8,7 @@ export const GET = withAuth(async (req: NextRequest, { user }) => {
   await connectDB();
   const { searchParams } = req.nextUrl;
   const filter: Record<string, unknown> = {};
-  for (const key of ["candidateId", "jobId", "recruiterId", "clientId", "status"]) {
+  for (const key of ["candidateId", "jobId", "recruiterId", "status"]) {
     const value = searchParams.get(key);
     if (value) filter[key] = value;
   }
@@ -17,14 +18,9 @@ export const GET = withAuth(async (req: NextRequest, { user }) => {
   if (automationStatus) filter.automationStatus = { $in: automationStatus.split(",") };
   const limit = Math.min(Number(searchParams.get("limit")) || 100, 300);
 
-  // A candidate can only ever see their own applications — never trust a client-
-  // supplied candidateId for this role, or one candidate could view another's data.
-  if (user.role === "CANDIDATE") {
-    if (!user.candidateId) return NextResponse.json({ applications: [] });
-    filter.candidateId = user.candidateId;
-  }
-
-  const applications = await Application.find(filter)
+  // Only applications of candidates this person may work on; a candidate login only ever gets its own. $and, so a
+  // candidateId in the request can narrow that down but never widen it.
+  const applications = await Application.find({ $and: [filter, await byCandidateFilter(user)] })
     .select("-timeline -notes -confirmationData")
     .populate("candidateId", "name email")
     .populate("jobId", "title company location applicationUrl")
@@ -38,9 +34,10 @@ export const GET = withAuth(async (req: NextRequest, { user }) => {
 export const POST = withAuth(async (req: NextRequest, { user }) => {
   await connectDB();
   const body = await req.json();
+  await assertCandidateAccess(user, body.candidateId);
   const application = await Application.create({
     ...body,
-    recruiterId: body.recruiterId ?? user.sub,
+    recruiterId: user.sub,
     status: body.status ?? "DRAFT",
     timeline: [{ status: body.status ?? "DRAFT", changedBy: user.sub, changedAt: new Date() }],
   });
