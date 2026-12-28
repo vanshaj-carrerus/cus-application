@@ -426,9 +426,9 @@ export function matchOption(answer: string, options: string[]): number | null {
 /** "How many years / months ... ?" and the like: the box wants one number. */
 const NUMBER_QUESTION = /\bhow many\b|\bnumber of (years|months|days)\b|\byears? of (work |relevant |total |professional )?experience\b|\bnotice period\b.*\bdays\b/i;
 
-/** One plain number out of text like "3 to 6 years", "3-6", "15 Days", "2+": the first (lowest) number. */
+/** One plain number out of text like "3 to 6 years", "3-6", "15 Days", "2+", "5,00,000": the first (lowest) number. */
 export function singleNumber(text: string): string {
-  return text.match(/\d+(?:\.\d+)?/)?.[0] ?? "";
+  return text.replace(/(\d),(?=\d)/g, "$1").match(/\d+(?:\.\d+)?/)?.[0] ?? "";
 }
 
 export type Planned = { question: FormQuestion; value: string | boolean | number[]; display: string } | { question: FormQuestion; skip: string };

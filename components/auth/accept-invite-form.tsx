@@ -12,9 +12,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 
 const DEAD_LINK: Record<Exclude<LinkInfo["state"], "valid">, { title: string; text: string }> = {
   invalid: { title: "This link doesn't work", text: "Check that you opened the whole link from the email. If it still doesn't work, ask your admin for a new one." },
-  expired: { title: "This link has expired", text: "Ask your admin to send you a new one." },
+  expired: { title: "This link has expired", text: "Ask your admin to send you a new one, or use Forgot password if you already have an account." },
   used: { title: "This link was already used", text: "If you've already set your password, sign in with your email and that password." },
-  revoked: { title: "This link was cancelled", text: "Ask your admin for a new one." },
+  revoked: { title: "This link was cancelled", text: "Ask your admin for a new one, or use Forgot password if you already have an account." },
 };
 
 function Shell({ title, description, children }: { title: string; description?: React.ReactNode; children: React.ReactNode }) {
@@ -48,6 +48,11 @@ export function AcceptInviteForm({ token, info, signedInAs }: { token: string; i
         <Button asChild className="mt-4 w-full">
           <Link href="/login">Go to sign in</Link>
         </Button>
+        <p className="mt-3 text-center text-xs">
+          <Link href="/forgot-password" className="text-slate-500 underline underline-offset-2">
+            Forgot password?
+          </Link>
+        </p>
       </Shell>
     );
   }

@@ -6,6 +6,7 @@ import { Play, Square, Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import { PortalReliabilityCard } from "@/components/shared/portal-reliability";
 
 /**
  * The all-portal agent: set up the extension once, pick the portals, press Start. The run happens in this browser (the agent
@@ -38,6 +39,7 @@ interface RunView {
   message?: string;
   portals: string[];
   target: number;
+  supervised?: boolean;
   applied: number;
   skipped: number;
   failed: number;
@@ -55,6 +57,8 @@ interface AppView {
   appliedAt?: string;
   proof?: string;
 }
+
+const SUPERVISED_JOBS = 3;
 
 const PORTALS = [
   { id: "LINKEDIN", name: "LinkedIn" },
@@ -74,7 +78,7 @@ const STATE: Record<RunView["state"], { label: string; variant: "info" | "warnin
 const OUTCOME: Record<string, "success" | "secondary" | "danger" | "warning"> = { APPLIED: "success", SKIPPED: "secondary", FAILED: "danger", NEEDS_HUMAN: "warning" };
 
 export function AgentPanel({ candidateId, applicationsHref }: { candidateId: string; applicationsHref: string }) {
-  const [ext, setExt] = useState<{ installed: boolean; paired: boolean; running: boolean } | null>(null);
+  const [ext, setExt] = useState<{ installed: boolean; paired: boolean; running: boolean; supervises: boolean } | null>(null);
   const [run, setRun] = useState<RunView | null>(null);
   const [apps, setApps] = useState<AppView[]>([]);
   const [picked, setPicked] = useState<string[]>(["LINKEDIN", "INDEED", "NAUKRI"]);
@@ -87,7 +91,7 @@ export function AgentPanel({ candidateId, applicationsHref }: { candidateId: str
 
   const ping = useCallback(async () => {
     const r = await ask({ type: "PING" }, "PONG", 1_200);
-    setExt({ installed: !!r, paired: !!r?.paired, running: !!r?.running });
+    setExt({ installed: !!r, paired: !!r?.paired, running: !!r?.running, supervises: !!r?.supervises });
   }, []);
 
   const load = useCallback(async () => {
@@ -128,13 +132,16 @@ export function AgentPanel({ candidateId, applicationsHref }: { candidateId: str
     }
   }
 
-  async function start() {
+  /** `supervisedPortal`: a supervised run on that one portal instead of an automatic run on the ticked ones. */
+  async function start(supervisedPortal?: string) {
     setBusy(true);
     setMessage(null);
     try {
-      const portals = [...picked.map((id) => ({ id })), ...(otherOn && otherUrl.trim() ? [{ id: "WEB", url: otherUrl.trim() }] : [])];
+      // An older extension doesn't know supervised runs and would send the applications without asking.
+      if (supervisedPortal && !ext?.supervises) return setMessage("Supervised runs need the newest agent extension: download it above, replace the old one and reload this page.");
+      const portals = supervisedPortal ? [{ id: supervisedPortal }] : [...picked.map((id) => ({ id })), ...(otherOn && otherUrl.trim() ? [{ id: "WEB", url: otherUrl.trim() }] : [])];
       if (portals.length === 0) return setMessage("Pick at least one portal.");
-      const r = await ask({ type: "START", candidateId, portals, target }, "START_RESULT", 60_000);
+      const r = await ask({ type: "START", candidateId, portals, target: supervisedPortal ? SUPERVISED_JOBS : target, supervised: !!supervisedPortal }, "START_RESULT", 60_000);
       if (!r?.ok) setMessage(String(r?.error ?? "The extension did not respond. Reload this page and try again."));
       await load();
       await ping();
@@ -209,7 +216,7 @@ export function AgentPanel({ candidateId, applicationsHref }: { candidateId: str
                 <Square className="mr-1 h-3.5 w-3.5" /> Stop after this job
               </Button>
             ) : (
-              <Button size="sm" disabled={busy || !ext?.paired} onClick={start}>
+              <Button size="sm" disabled={busy || !ext?.paired} onClick={() => start()}>
                 <Play className="mr-1 h-3.5 w-3.5" /> Start
               </Button>
             )}
@@ -219,13 +226,16 @@ export function AgentPanel({ candidateId, applicationsHref }: { candidateId: str
         </CardContent>
       </Card>
 
+      <PortalReliabilityCard portals={PORTALS} refreshKey={`${run?._id}:${run?.jobs.length ?? 0}`} disabled={busy || !ext?.paired || active} onStart={(id) => void start(id)} />
+
       {run && (
         <Card>
           <CardContent className="flex flex-col gap-3 py-4">
             <div className="flex flex-wrap items-center gap-3">
               <Badge variant={STATE[run.state].variant}>{STATE[run.state].label}</Badge>
+              {run.supervised && <Badge variant="secondary">Supervised</Badge>}
               <span className="text-sm text-slate-700">
-                <b className="text-emerald-700">{run.applied}</b> applied · {run.skipped} skipped · {run.failed} not finished · target {run.target} in all
+                <b className="text-emerald-700">{run.applied}</b> applied · {run.skipped} skipped · {run.failed} not finished · {run.supervised ? `up to ${run.target} to check` : `target ${run.target} in all`}
               </span>
               <span className="text-xs text-slate-500">{run.message}</span>
             </div>

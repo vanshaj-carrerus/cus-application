@@ -75,7 +75,7 @@ export function UserManagement({ me, mailConfigured }: { me: Me; mailConfigured:
         <div className="flex items-center gap-3">
           <span
             className={cn("inline-flex items-center gap-1.5 text-xs", mailConfigured ? "text-emerald-700" : "text-amber-700")}
-            title={mailConfigured ? "Invites and reset links go out by email." : "Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS and SMTP_FROM on the server to send email."}
+            title={mailConfigured ? "Invites and reset links go out by email." : "Set EMAIL_USER and EMAIL_PASS on the server to send email."}
           >
             <span className={cn("h-1.5 w-1.5 rounded-full", mailConfigured ? "bg-emerald-500" : "bg-amber-500")} />
             {mailConfigured ? "Email is on" : "Email is off: you share invite links yourself"}

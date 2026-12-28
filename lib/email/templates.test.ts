@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatExpiry, inviteEmail, passwordResetEmail } from "./templates";
+import { formatExpiry, inviteEmail, passwordResetEmail, resetCodeEmail } from "./templates";
 
 const expiresAt = new Date("2026-12-30T15:45:00Z");
 
@@ -32,4 +32,13 @@ test("password reset email", () => {
   assert.equal(mail.subject, "Choose a new password for RecruitAI");
   assert.match(mail.text, /Ada Admin sent you a link/);
   assert.match(mail.html, /Choose a new password/);
+});
+
+test("reset code email: shows the code, escapes the name, has no link, and keeps the code out of the subject", () => {
+  const mail = resetCodeEmail({ name: "Hal <i>", code: "012345", minutes: 10 });
+  assert.match(mail.text, /012345/);
+  assert.match(mail.html, /012345/);
+  assert.ok(!mail.subject.includes("012345"));
+  assert.ok(!mail.html.includes("<i>"));
+  assert.ok(!mail.html.includes("<a "));
 });

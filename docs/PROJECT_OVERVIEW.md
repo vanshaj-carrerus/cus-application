@@ -131,7 +131,7 @@ Adding a portal — documented in `extension/src/portals/PLAYBOOKS.md` (playbook
 ## 10. Status, caveats, things worth scrutiny
 
 - **In progress / uncommitted:** AI rescue agent, auto-login, Gmail OTP reader, Google account chooser, LinkedIn search split, dossier/triage/pageAnalysis/stepDecider, SiteAccount model + panel + API, Glassdoor/Indeed adapters. Recent commits: "linkedin, indeed, and glassdoor auto applications are in work".
-- **No test suite** found (no test script/config); `lint` is the only check.
+- **Tests:** `npm test` runs the unit tests and the auto-apply tests (`extension-agent/tests`, `lib/automation/formEngine.test.ts`), which need Playwright's Chromium (`npx playwright install chromium`). They use model pages, so a portal is only trusted after supervised runs (Auto-apply agent page).
 - `README.md` is the default create-next-app text — no project docs existed before this file.
 - Extension requests `<all_urls>` host permission and injects a content script in all frames; a MAIN-world script on job boards. Security review territory.
 - Gmail reading (`gmail-reader.ts`) for verification codes and per-site generated passwords are the most sensitive features; check consent/scope handling.

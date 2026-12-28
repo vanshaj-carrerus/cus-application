@@ -20,6 +20,8 @@ const ICONS: Record<string, LucideIcon> = {
   USER_SIGNED_OUT: LogOut,
   PASSWORD_RESET_SENT: KeyRound,
   PASSWORD_RESET_COMPLETED: KeyRound,
+  PASSWORD_CODE_SENT: KeyRound,
+  PASSWORD_CODE_VERIFIED: KeyRound,
   PORTAL_LOGIN_SET: KeyRound,
   PERMISSIONS_CHANGED: ShieldCheck,
   USER_UNITS_CHANGED: Building2,

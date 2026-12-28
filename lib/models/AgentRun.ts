@@ -6,6 +6,9 @@ import { Schema, model, models, type Document, type Model, type Types } from "mo
  */
 export type AgentRunState = "RUNNING" | "PAUSED" | "DONE" | "STOPPED" | "FAILED";
 
+export const REVIEW_DECISIONS = ["APPROVED", "WRONG_ANSWERS", "WRONG_JOB", "PAGE_PROBLEM"] as const;
+export type ReviewDecision = (typeof REVIEW_DECISIONS)[number];
+
 export interface IAgentJob {
   portal: string;
   jobId: string;
@@ -15,6 +18,8 @@ export interface IAgentJob {
   url?: string;
   outcome: "APPLIED" | "SKIPPED" | "FAILED" | "NEEDS_HUMAN";
   reason?: string;
+  /** Supervised runs: what the person decided before it was sent, and the questions whose answer they corrected. */
+  review?: { decision: ReviewDecision; corrected: string[] };
   at: Date;
 }
 
@@ -31,12 +36,14 @@ export interface IAgentRun extends Document {
   jobs: IAgentJob[];
   log: Array<{ at: Date; text: string }>;
   stopRequested?: boolean;
+  /** A person approved every application before it was sent. */
+  supervised?: boolean;
   startedAt: Date;
   finishedAt?: Date;
 }
 
 const JobSchema = new Schema<IAgentJob>(
-  { portal: String, jobId: String, title: String, company: String, location: String, url: String, outcome: String, reason: String, at: Date },
+  { portal: String, jobId: String, title: String, company: String, location: String, url: String, outcome: String, reason: String, review: { type: new Schema({ decision: String, corrected: [String] }, { _id: false }) }, at: Date },
   { _id: false }
 );
 const LogSchema = new Schema({ at: Date, text: String }, { _id: false });
@@ -55,6 +62,7 @@ const AgentRunSchema = new Schema<IAgentRun>(
     jobs: { type: [JobSchema], default: [] },
     log: { type: [LogSchema], default: [] },
     stopRequested: Boolean,
+    supervised: Boolean,
     startedAt: { type: Date, default: Date.now },
     finishedAt: Date,
   },
