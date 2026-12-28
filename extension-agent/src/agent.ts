@@ -5,6 +5,7 @@ import { applyByEmail, emailApplyTarget, mailtoAddress } from "./email";
 import { oauthStep } from "./oauth";
 import { drawOverlay } from "./overlay";
 import { portalById, portalForHost, type PortalConfig, type SearchSpec } from "./portals";
+import { answersNow, askPerson, correctedLabels, mightSend, type Decision, type Prompt } from "./review";
 import type { JobCard, Outcome, View } from "./shared";
 
 /**
@@ -186,6 +187,8 @@ export interface JobTask {
   candidate: Candidate;
   notBefore: number;
   history: string[];
+  /** A person approves every application before it is sent. */
+  supervised?: boolean;
 }
 
 interface Ctx {
@@ -231,7 +234,7 @@ function findForward(root: ParentNode, hasForm: boolean): Forward | null {
     if (!l || l.length > 60 || BAD_BUTTON.test(l)) continue;
     let kind: Forward["kind"] | null = null;
     let score = 0;
-    if (/^(submit( my)?( application)?|send application|finish|complete( application)?|confirm( and submit)?)$/.test(l) || (hasForm && /^apply( now)?$/.test(l))) [kind, score] = ["submit", 100];
+    if (/^(submit( (my|your|the))?( application)?|send( (my|your))? application|finish|complete( application)?|confirm( and submit)?)$/.test(l) || (hasForm && /^apply( now)?$/.test(l))) [kind, score] = ["submit", 100];
     else if (/^review( your)?( application)?$/.test(l)) [kind, score] = ["review", 90];
     else if (/^(next|continue|save (and|&) continue|continue to .+|proceed|next step|continue application)$/.test(l)) [kind, score] = ["next", 80];
     else if (!hasForm && /(^|\s)(easy apply|apply now|apply on (the )?(company|employer)|apply for (this )?job|apply to this job|apply with .+|quick apply|1-?click apply|i'?m interested|apply externally|apply)(\s|$)/.test(l) && !/applied|filter/.test(l)) [kind, score] = ["start", /easy apply/.test(l) ? 72 : /apply now|company/.test(l) ? 70 : 66];
@@ -319,7 +322,52 @@ async function fillTokens(c: Ctx, value: string): Promise<{ value: string; faile
   return { value: out, failed };
 }
 
-async function perform(c: Ctx, actions: Array<Record<string, unknown>>, resume: File | null) {
+/* ── supervised runs ──────────────────────────────────────────────────── */
+
+const REVIEW_WAIT_MS = 10 * 60_000;
+const TURNED_DOWN: Record<Exclude<Decision, "APPROVED">, string> = { WRONG_ANSWERS: "wrong answers on the form", WRONG_JOB: "wrong job for this candidate", PAGE_PROBLEM: "the page is broken" };
+
+/** Naukri's questions panel sends the application with its last "Save". */
+const sendsHere = (label: string) => mightSend(label) || (/(^|\.)naukri\.com$/.test(location.hostname) && /^(save|done)$/i.test(label));
+
+/** In a supervised run, waits for the person before something is sent. Null means go ahead; anything else is how the job ends. */
+async function review(c: Ctx, prompt: Prompt, answers?: () => Map<string, string>): Promise<Result | "sent"> {
+  if (!c.task.supervised) return null;
+  const before = answers?.();
+  await send({ type: "agent:state", state: "PAUSED", text: "Needs you: check the application, then send it or turn it down" });
+  await note("waiting for you to check the application", true);
+  const reply = await askPerson<"run-ended" | "sent">(
+    { ...prompt, items: before ? [...before] : prompt.items },
+    async () => {
+      const tick = await send<{ stop: boolean }>({ type: "agent:tick" });
+      if (!tick || tick.stop) return "run-ended";
+      return SUCCESS.test(clean((activeDialog() ?? document.body).innerText).slice(0, 2500)) ? "sent" : null;
+    },
+    REVIEW_WAIT_MS
+  );
+  await send({ type: "agent:state", state: "RUNNING" });
+  if ("timedOut" in reply) return { outcome: "NEEDS_HUMAN", reason: "Nobody checked the application in time, so it was not sent" };
+  if ("stopped" in reply && reply.stopped === "run-ended") return { outcome: "SKIPPED", reason: "The run was stopped before the application was sent" };
+  const decision: Decision = "decision" in reply ? reply.decision : "APPROVED"; // the person pressed the page's own button
+  const corrected = before && answers && "decision" in reply ? correctedLabels(before, answers()) : [];
+  await send({ type: "agent:review", decision, corrected });
+  if ("stopped" in reply) return "sent";
+  if (decision !== "APPROVED") return { outcome: "SKIPPED", reason: `Turned down in review: ${TURNED_DOWN[decision]}` };
+  await note(corrected.length ? `approved, with ${corrected.length} answer${corrected.length === 1 ? "" : "s"} corrected` : "approved");
+  return null;
+}
+
+const reviewForm = (c: Ctx, button: string) =>
+  review(
+    c,
+    { heading: `Send this application? ${c.task.job.title}${c.task.job.company ? ` at ${c.task.job.company}` : ""}`, detail: `Check the page and correct anything that is wrong. Next the agent presses "${button}".`, items: [], approveLabel: "Looks right, send it" },
+    () => {
+      const dialog = activeDialog();
+      return answersNow(dialog ?? document.body, !!dialog);
+    }
+  );
+
+async function perform(c: Ctx, actions: Array<Record<string, unknown>>, resume: File | null): Promise<Result> {
   for (const a of actions) {
     const el = typeof a.i === "number" ? byIndex(a.i) : undefined;
     const before = signature();
@@ -329,9 +377,14 @@ async function perform(c: Ctx, actions: Array<Record<string, unknown>>, resume: 
           // A mail link is never pressed (it opens whatever mail program the computer has): the application is emailed from Gmail instead.
           c.mailTo = mailtoAddress(el) ?? undefined;
           await note(`this job is applied for by email (${c.mailTo})`, true);
-          return;
+          return null;
         }
         if (el) {
+          const label = clean(el.innerText || (el as HTMLInputElement).value || el.getAttribute("aria-label"));
+          if (el.matches('button, a, input[type="submit"], input[type="button"], input[type="image"], [role="button"]') && sendsHere(label)) {
+            const checked = await reviewForm(c, label.slice(0, 40));
+            if (checked) return checked === "sent" ? null : checked;
+          }
           if (/submit|apply|continue|next|send|finish|verify|sign|log ?in|register|create/i.test(clean(el.innerText || (el as HTMLInputElement).value))) await clearCaptchaIfAny();
           await note(`clicking "${clean(el.innerText || el.getAttribute("aria-label")).slice(0, 40)}"`, true);
           press(el);
@@ -343,7 +396,7 @@ async function perform(c: Ctx, actions: Array<Record<string, unknown>>, resume: 
           if (filled.failed) {
             await note(`could not fill "${labelOf(el).slice(0, 40)}": ${filled.failed}`);
             c.task.history.push(`type #${a.i} failed: ${filled.failed}`);
-            return;
+            return null;
           }
           setNative(el as HTMLInputElement, filled.value);
           await note(`typing into "${labelOf(el).slice(0, 40)}"`, true);
@@ -354,7 +407,7 @@ async function perform(c: Ctx, actions: Array<Record<string, unknown>>, resume: 
         const r = await send<{ link?: string; error?: string }>({ type: "agent:getcode", email: c.task.candidate.email, host: location.hostname, sinceMs: Date.now() - 4 * 60_000, wantLink: true });
         if (r?.link) {
           location.assign(r.link);
-          return;
+          return null;
         }
         await note(`no verification link found${r?.error ? ` (${r.error})` : ""}`);
         c.task.history.push("email_link: no link found");
@@ -375,7 +428,7 @@ async function perform(c: Ctx, actions: Array<Record<string, unknown>>, resume: 
         break;
       case "goto":
         if (typeof a.url === "string") location.assign(a.url);
-        return;
+        return null;
       case "scroll":
         window.scrollBy(0, 700);
         break;
@@ -385,8 +438,9 @@ async function perform(c: Ctx, actions: Array<Record<string, unknown>>, resume: 
     }
     c.task.history.push(`${a.op}${a.i !== undefined ? ` #${a.i}` : ""}`);
     await pause(400, 900);
-    if (a.op === "click" && signature() !== before) return; // the click moved the page on: the rest of the plan was for the old page
+    if (a.op === "click" && signature() !== before) return null; // the click moved the page on: the rest of the plan was for the old page
   }
+  return null;
 }
 
 /** Boxes that ask for the code a site emailed (one box, or one per digit). Ordinary "code" fields (zip, promo, job code) do not count. */
@@ -449,7 +503,10 @@ async function clearCaptchaIfAny(): Promise<boolean> {
 
 async function emailApply(c: Ctx, to: string): Promise<Result> {
   const { job } = c.task;
-  return applyByEmail(send, (t) => note(t, true), { id: job.id, title: job.title, company: job.company, location: job.location }, to, c.description ?? readDescription(c.cfg));
+  return applyByEmail(send, (t) => note(t, true), { id: job.id, title: job.title, company: job.company, location: job.location }, to, c.description ?? readDescription(c.cfg), async (email) => {
+    const checked = await review(c, { heading: `Send this email to ${to}?`, detail: `${job.title}${job.company ? ` at ${job.company}` : ""}. It goes from the candidate's Gmail.`, items: [["Subject", email.subject], ["Message", email.body], ["Attached", email.attachment]], approveLabel: "Looks right, send it" });
+    return checked === "sent" ? { outcome: "APPLIED", reason: "The page confirmed the application" } : checked;
+  });
 }
 
 async function oneTick(c: Ctx): Promise<Result> {
@@ -550,6 +607,11 @@ async function oneTick(c: Ctx): Promise<Result> {
   const mailTo = c.mailTo ?? (!fwd && !hasForm ? emailApplyTarget() : null);
   if (mailTo) return emailApply(c, mailTo);
   if (fwd) {
+    if (fwd.kind === "submit" || (fwd.kind === "start" && mightSend(fwd.label))) {
+      const checked = await reviewForm(c, fwd.label);
+      if (checked) return checked === "sent" ? null : checked;
+      if (!fwd.el.isConnected || !visible(fwd.el)) return null; // the page changed while the person looked: read it again
+    }
     const before = signature();
     c.lastLabel = fwd.label;
     await note(`${fwd.kind === "start" ? "starting the application" : "clicking"}: "${fwd.label}"`, true);
@@ -633,9 +695,9 @@ async function oneTick(c: Ctx): Promise<Result> {
       return resumed ? null : { outcome: "NEEDS_HUMAN", reason: step.reason };
     }
   }
-  await perform(c, step.actions, resume);
+  const ended = await perform(c, step.actions, resume);
   c.stuck = 0;
-  return null;
+  return ended;
 }
 
 export async function runJob(task: JobTask) {
@@ -652,12 +714,18 @@ export async function runJob(task: JobTask) {
     await send({ type: "agent:jobDone", seq: task.seq, outcome, reason, pageUrl: location.href, company: task.job.company });
   };
   await sleep(2500); // let the page draw
+  let resumed = false;
   for (let tick = 0; tick < 60; tick++) {
     const st = await send<{ active: boolean; over: boolean; stop: boolean }>({ type: "agent:tick" });
     if (!st) return; // the run is gone
     if (!st.active) {
       await sleep(1500);
       continue;
+    }
+    // The page before this one may have been left while it waited for a person: the run is going again.
+    if (!resumed) {
+      resumed = true;
+      await send({ type: "agent:state", state: "RUNNING" });
     }
     if (st.over) return finish("FAILED", "Out of time or steps for this job");
     let result: Result = null;

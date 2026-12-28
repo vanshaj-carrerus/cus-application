@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, Suspense } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -54,7 +55,12 @@ function LoginForm() {
               <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Password</label>
+              <div className="mb-1 flex items-baseline justify-between">
+                <label className="text-xs font-medium text-slate-600">Password</label>
+                <Link href="/forgot-password" className="text-xs text-slate-500 underline underline-offset-2 hover:text-slate-900">
+                  Forgot password?
+                </Link>
+              </div>
               <Input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" />
             </div>
             {error && <p className="text-xs text-red-600">{error}</p>}

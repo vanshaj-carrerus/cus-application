@@ -68,8 +68,8 @@ type Send = <T = unknown>(message: Record<string, unknown>) => Promise<T | null>
 
 export type EmailResult = { outcome: "APPLIED" | "FAILED" | "NEEDS_HUMAN"; reason: string };
 
-/** Writes the email (AI) and sends it from the candidate's Gmail with the resume attached. */
-export async function applyByEmail(send: Send, note: (text: string) => Promise<void>, job: { id: string; title: string; company?: string; location?: string }, to: string, posting: string): Promise<EmailResult> {
+/** Writes the email (AI) and sends it from the candidate's Gmail with the resume attached. `approve` (supervised runs) may stop it before it is sent. */
+export async function applyByEmail<R>(send: Send, note: (text: string) => Promise<void>, job: { id: string; title: string; company?: string; location?: string }, to: string, posting: string, approve?: (email: { subject: string; body: string; attachment: string }) => Promise<R | null>): Promise<EmailResult | R> {
   const label = `${job.title}${job.company ? ` at ${job.company}` : ""}`;
   await note(`${label}: this job is applied for by email (${to}). Writing the email`);
   const composed = await send<{ email?: { subject: string; body: string }; error?: string }>({ type: "agent:composeEmail", to, job: { title: job.title, company: job.company ?? "", description: posting.slice(0, 5000), location: job.location ?? "" } });
@@ -79,6 +79,8 @@ export async function applyByEmail(send: Send, note: (text: string) => Promise<v
   const resume = (await send<{ resume?: { name: string; mime: string; base64: string } | null }>({ type: "agent:resume" }))?.resume;
   if (!resume) return { outcome: "FAILED", reason: "Email application: the candidate has no resume file to attach" };
 
+  const stopped = await approve?.({ subject: email.subject, body: email.body, attachment: resume.name });
+  if (stopped) return stopped;
   await note(`${label}: email ready ("${email.subject.slice(0, 70)}"). Sending it from the candidate's Gmail with ${resume.name} attached`);
   await pause(2_500, 5_000); // a person reads the email before pressing Send
   const sent = await send<{ ok?: boolean; already?: boolean; unfinished?: boolean; maybeSent?: boolean; error?: string }>({ type: "agent:sendmail", key: job.id || job.title, to, subject: email.subject, body: email.body, resume });

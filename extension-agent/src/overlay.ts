@@ -5,18 +5,20 @@ import { AGENT_VERSION, type BoardRow, type View } from "./shared";
 let logBox: HTMLElement | null = null;
 let boardBox: HTMLElement | null = null;
 
-function host(css: string, boxCss: string): HTMLElement {
+export function panelHost(css: string, boxCss: string, name = "panel"): HTMLElement {
   const h = document.createElement("div");
+  h.setAttribute("data-cus-agent", name);
   h.setAttribute("popover", "manual");
   h.style.cssText = `all:initial;position:fixed;margin:0;padding:0;border:0;background:transparent;overflow:visible;z-index:2147483647;${css}`;
   const box = document.createElement("div");
   box.style.cssText = `box-sizing:border-box;background:#0f172a;color:#fff;font:12px/1.45 system-ui,sans-serif;border-radius:8px;overflow-y:auto;overflow-x:hidden;box-shadow:0 4px 16px rgba(0,0,0,.35);${boxCss}`;
   h.attachShadow({ mode: "closed" }).append(box);
-  document.documentElement.append(h);
+  // Outside an open modal <dialog> nothing can be clicked, so the panel goes inside it.
+  (document.querySelector("dialog:modal") ?? document.documentElement).append(h);
   return box;
 }
 
-function raise(box: HTMLElement) {
+export function raise(box: HTMLElement) {
   const h = (box.getRootNode() as ShadowRoot).host as HTMLElement;
   try {
     if (h.matches(":popover-open")) h.hidePopover();
@@ -39,13 +41,13 @@ const LOOK: Record<BoardRow["status"], [string, string]> = {
 
 export function drawOverlay(view: View) {
   // The log
-  if (!logBox || !logBox.isConnected) logBox = host("inset:auto auto 16px 16px", "width:460px;max-height:min(420px,calc(100vh - 32px));padding:8px 12px");
+  if (!logBox || !logBox.isConnected) logBox = panelHost("inset:auto auto 16px 16px", "width:460px;max-height:min(420px,calc(100vh - 32px));padding:8px 12px");
   raise(logBox);
   const follow = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;
   logBox.replaceChildren();
   const head = document.createElement("div");
   head.style.cssText = "position:sticky;top:-8px;margin:-8px -12px 4px;padding:8px 12px 4px;background:#0f172a;font-weight:600;color:#94a3b8";
-  head.textContent = `CUS Agent v${AGENT_VERSION}${view.lane ? ` · ${view.lane}` : ""} · ${view.applied}/${view.target} applied`;
+  head.textContent = `CUS Agent v${AGENT_VERSION}${view.lane ? ` · ${view.lane}` : ""}${view.supervised ? " · supervised" : ""} · ${view.applied}/${view.target} applied`;
   logBox.append(head);
   view.log.slice(-40).forEach((line, i, all) => {
     const row = document.createElement("div");
@@ -63,7 +65,7 @@ export function drawOverlay(view: View) {
 
   // The shortlist
   if (view.board.length === 0) return;
-  if (!boardBox || !boardBox.isConnected) boardBox = host("inset:72px 16px auto auto", "width:340px;max-height:calc(100vh - 100px)");
+  if (!boardBox || !boardBox.isConnected) boardBox = panelHost("inset:72px 16px auto auto", "width:340px;max-height:calc(100vh - 100px)");
   raise(boardBox);
   const collapsed = sessionStorage.getItem("cusAgentBoardCollapsed") === "1";
   const chosen = view.board.filter((r) => r.verdict === "SELECTED");

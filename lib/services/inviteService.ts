@@ -19,7 +19,7 @@ import { assertMayManageUsers, loadUser, type Actor } from "./userAdminService";
 
 /**
  * Invitations and password-reset links. Each link is a one-time token whose SHA-256 hash is stored (Invite). Links go out by
- * email when the server has SMTP settings; otherwise, or when the admin asks for it, the admin gets the link to pass on.
+ * email when the server has email settings; otherwise, or when the admin asks for it, the admin gets the link to pass on.
  * Resending makes a new token, so an older link stops working.
  */
 

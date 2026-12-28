@@ -72,7 +72,16 @@ export function press(el: HTMLElement) {
 }
 
 /** Types into a box the way a person's typing would be seen by the page (works with React-style controlled inputs). */
-export function setNative(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement, value: string) {
+export function setNative(el: HTMLElement, value: string) {
+  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) {
+    // A rich text box (contenteditable): its text is its value.
+    el.focus();
+    el.textContent = value;
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }));
+    el.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+    el.dispatchEvent(new Event("blur", { bubbles: true }));
+    return;
+  }
   const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : el instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
   const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
   el.focus();
@@ -87,19 +96,40 @@ export function setNative(el: HTMLInputElement | HTMLTextAreaElement | HTMLSelec
 
 export const normText = (s: string) => s.toLowerCase().replace(/[^a-z0-9+#]+/g, " ").trim();
 
-/** The option that best matches a wanted text: exact, then contained, then the most words in common. */
+const SMALL_WORDS = new Set("a an the of in to for and or i am is are my s t".split(" "));
+const NEGATIVE = /\b(no|not|non|never|none|don|doesn|cannot|without)\b/;
+
+/**
+ * The option that best matches a wanted text: the same text, then one holding the other (whole words only), then clearly the most words
+ * in common. Undefined when nothing really matches: a blank is asked about again, a wrong choice is sent. "I am not a veteran" never
+ * matches "I am a veteran".
+ */
 export function bestOption<T extends { text: string }>(options: T[], wanted: string): T | undefined {
   const w = normText(wanted);
   if (!w) return undefined;
-  return (
-    options.find((o) => normText(o.text) === w) ??
-    options.find((o) => normText(o.text).startsWith(w) || w.startsWith(normText(o.text))) ??
-    options.find((o) => normText(o.text).includes(w) || (normText(o.text).length > 2 && w.includes(normText(o.text)))) ??
-    options
-      .map((o) => ({ o, hit: normText(o.text).split(" ").filter((x) => x && w.split(" ").includes(x)).length }))
-      .filter((x) => x.hit > 0)
-      .sort((a, b) => b.hit - a.hit)[0]?.o
-  );
+  const all = options.map((o) => ({ o, t: normText(o.text) })).filter((x) => x.t);
+  const same = all.find((x) => x.t === w);
+  if (same) return same.o;
+  if (w === "yes" || w === "no") return all.find((x) => x.t.startsWith(`${w} `))?.o;
+
+  const alike = all.filter((x) => NEGATIVE.test(x.t) === NEGATIVE.test(w));
+  const starts = (a: string, b: string) => `${a} `.startsWith(`${b} `);
+  const holds = (a: string, b: string) => ` ${a} `.includes(` ${b} `);
+  const within = alike.find((x) => starts(x.t, w)) ?? alike.find((x) => holds(x.t, w)) ?? alike.filter((x) => x.t.length > 2 && holds(w, x.t)).sort((a, b) => b.t.length - a.t.length)[0];
+  if (within) return within.o;
+
+  const words = (t: string) => [...new Set(t.split(" ").filter((x) => x && !SMALL_WORDS.has(x)))];
+  const mine = words(w);
+  const scored = alike
+    .map((x) => {
+      const theirs = words(x.t);
+      const hit = theirs.filter((y) => mine.includes(y)).length;
+      return { o: x.o, hit, share: hit / Math.max(1, Math.min(mine.length, theirs.length)) };
+    })
+    .filter((x) => x.hit > 0 && x.share >= 0.5)
+    .sort((a, b) => b.hit - a.hit || b.share - a.share);
+  const [first, second] = scored;
+  return first && (!second || first.hit > second.hit || first.share > second.share) ? first.o : undefined;
 }
 
 /* ── reading labels and errors ────────────────────────────────────────── */
@@ -140,12 +170,24 @@ export function errorNear(el: HTMLElement): string {
     const t = clean(by.split(/\s+/).map((id) => root.getElementById?.(id)?.textContent ?? "").join(" "));
     if (t) return t.slice(0, 160);
   }
-  let box: HTMLElement | null = el.parentElement;
-  for (let up = 0; box && up < 4; up++, box = box.parentElement) {
-    for (const e of box.querySelectorAll<HTMLElement>('[role="alert"], [class*="error" i], [class*="invalid" i], [class*="feedback" i], [id*="error" i]')) {
-      const t = clean(e.textContent);
-      if (visible(e) && !e.contains(el) && t.length > 0 && t.length < 160 && !/^\*?required$/i.test(t) === true) return t;
+  const ERROR = '[role="alert"], [class*="error" i], [class*="invalid" i], [class*="feedback" i], [id*="error" i]';
+  const textOf = (e: HTMLElement) => {
+    const t = clean(e.textContent);
+    return visible(e) && !e.contains(el) && t.length > 0 && t.length < 160 && !/^\*?required$/i.test(t) ? t : "";
+  };
+  const name = (el as HTMLInputElement).name;
+  const isOther = (f: Element) => f !== el && !el.contains(f) && (f as HTMLInputElement).type !== "hidden" && !(name && (f as HTMLInputElement).name === name);
+  let branch: HTMLElement = el;
+  for (let up = 0; branch.parentElement && up < 4; up++, branch = branch.parentElement) {
+    const box: HTMLElement = branch.parentElement;
+    if ([...box.querySelectorAll(FIELD_SELECTOR)].some(isOther)) {
+      // This block holds other fields too: only an error between this field and the next one is this field's.
+      for (let next = branch.nextElementSibling as HTMLElement | null; next && !next.matches(FIELD_SELECTOR) && !next.querySelector(FIELD_SELECTOR); next = next.nextElementSibling as HTMLElement | null) {
+        for (const e of [next, ...next.querySelectorAll<HTMLElement>(ERROR)]) if (e.matches(ERROR) && textOf(e)) return textOf(e);
+      }
+      break;
     }
+    for (const e of box.querySelectorAll<HTMLElement>(ERROR)) if (textOf(e)) return textOf(e);
   }
   return invalid ? "invalid" : "";
 }
@@ -169,7 +211,7 @@ export interface SnapEl {
   href?: string;
 }
 
-const INTERACTIVE = 'a[href], button, input, select, textarea, summary, [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="combobox"], [role="tab"], [role="option"], [role="menuitem"], [role="switch"]';
+const INTERACTIVE = 'a[href], button, input, select, textarea, summary, [contenteditable="true"], [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="combobox"], [role="tab"], [role="option"], [role="menuitem"], [role="switch"]';
 
 export function snapshotPage(): { url: string; title: string; text: string; elements: SnapEl[]; dialog: boolean } {
   const dialog = activeDialog();
@@ -191,7 +233,7 @@ export function snapshotPage(): { url: string; title: string; text: string; elem
     if (role) info.role = role;
     const text = clean(el.innerText || el.getAttribute("aria-label") || (el as HTMLInputElement).value || el.getAttribute("title"));
     if (text && tag !== "input" && tag !== "textarea" && tag !== "select") info.text = text.slice(0, 100);
-    if (tag === "input" || tag === "textarea" || tag === "select" || role === "combobox") {
+    if (tag === "input" || tag === "textarea" || tag === "select" || role === "combobox" || el.isContentEditable) {
       info.label = labelOf(el).slice(0, 160);
       const value = tag === "select" ? clean((el as HTMLSelectElement).selectedOptions[0]?.text) : (el as HTMLInputElement).value;
       if (value && type !== "password") info.value = value.slice(0, 80);

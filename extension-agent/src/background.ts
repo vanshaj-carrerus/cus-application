@@ -39,6 +39,13 @@ interface Shared {
   board: BoardRow[];
   log: Array<{ t: number; text: string; lane: string }>;
   stopRequested?: boolean;
+  /** A person approves every application before it is sent. `target` then counts the jobs worked on, not only the ones sent. */
+  supervised?: boolean;
+}
+
+interface Review {
+  decision: string;
+  corrected: string[];
 }
 
 interface Lane {
@@ -58,8 +65,10 @@ interface Lane {
   applied: number;
   skipped: number;
   failed: number;
+  /** Jobs that reached an application (sent, failed or turned down in review), not the ones skipped on sight. */
+  tried?: number;
   lastOutcome?: string;
-  job: { steps: number; startedAt: number; notBefore: number; history: string[] };
+  job: { steps: number; startedAt: number; notBefore: number; history: string[]; pausedAt?: number; review?: Review };
   activeTabId: number;
   extTabs: number[];
   paceUntil?: number;
@@ -125,6 +134,7 @@ const viewFor = (s: Shared, lane: Lane): View => ({
   applied: lane.applied,
   target: s.target,
   lane: lane.name,
+  supervised: s.supervised,
 });
 
 async function logLine(config: Config, lane: Lane, text: string): Promise<View | undefined> {
@@ -188,7 +198,7 @@ async function openNext(config: Config, lane: Lane): Promise<void> {
   const shared = await loadShared();
   if (!shared) return;
   if (shared.stopRequested) return endLane(config, lane, `Stopped. ${lane.applied} application(s) sent.`);
-  if (lane.applied >= shared.target) return endLane(config, lane, `Finished: ${lane.applied} application(s) sent.`);
+  if ((shared.supervised ? (lane.tried ?? 0) : lane.applied) >= shared.target) return endLane(config, lane, `Finished: ${lane.applied} application(s) sent.`);
   lane.qi += 1;
   if (lane.qi < lane.queue.length) return openJob(config, lane);
   if (await advanceSearch(config, lane)) await openSearch(config, lane);
@@ -266,7 +276,7 @@ async function jobDone(config: Config, lane: Lane, outcome: Outcome, reason: str
   const proof = outcome === "APPLIED" && proofTab !== undefined ? await captureProof(proofTab) : undefined;
   let stop = false;
   try {
-    const r = await api<{ stop?: boolean }>(config, "/api/agent/result", { candidateId: shared.candidateId, runId: shared.runId, portal: lane.portal, job: { id: job.id, title: job.title, company: company || job.company, location: job.location, url: job.url }, outcome, reason, pageUrl, screenshot: proof });
+    const r = await api<{ stop?: boolean }>(config, "/api/agent/result", { candidateId: shared.candidateId, runId: shared.runId, portal: lane.portal, job: { id: job.id, title: job.title, company: company || job.company, location: job.location, url: job.url }, outcome, reason, pageUrl, screenshot: proof, review: lane.job.review });
     stop = !!r.stop;
   } catch (err) {
     await logLine(config, lane, `could not record the result: ${err instanceof Error ? err.message : "error"}`);
@@ -274,6 +284,7 @@ async function jobDone(config: Config, lane: Lane, outcome: Outcome, reason: str
   if (outcome === "APPLIED") lane.applied += 1;
   else if (outcome === "SKIPPED") lane.skipped += 1;
   else lane.failed += 1;
+  if (outcome !== "SKIPPED" || lane.job.review) lane.tried = (lane.tried ?? 0) + 1;
   lane.lastOutcome = outcome;
   await mutateShared((s) => {
     const row = s.board.find((r) => r.key === `${lane.portal}:${job.id}`);
@@ -323,7 +334,7 @@ async function shortlist(config: Config, lane: Lane, shared: Shared, cards: JobC
 
 let starting = false;
 
-async function startRun(config: Config, candidateId: string, portals: Array<{ id: string; url?: string }>, target: number): Promise<{ ok: boolean; error?: string }> {
+async function startRun(config: Config, candidateId: string, portals: Array<{ id: string; url?: string }>, target: number, supervised: boolean): Promise<{ ok: boolean; error?: string }> {
   if (starting || (await loadShared())) return { ok: false, error: "A run is already going in this browser. Stop it first." };
   starting = true;
   try {
@@ -339,14 +350,16 @@ async function startRun(config: Config, candidateId: string, portals: Array<{ id
       .filter((e) => e.searches.length > 0);
     if (entries.length === 0) return { ok: false, error: "Pick at least one portal." };
 
-    const { runId } = await api<{ runId: string }>(config, "/api/agent/run", { action: "start", candidateId, portals: entries.map((e) => e.portal), target });
-    const shared: Shared = { runId, candidateId, profile, target, lanes: [], done: [], pausedLanes: [], board: [], log: [{ t: Date.now(), text: `starting for ${profile.candidate.name} on ${entries.length} portal${entries.length === 1 ? "" : "s"} at once`, lane: "" }] };
+    const { runId } = await api<{ runId: string }>(config, "/api/agent/run", { action: "start", candidateId, portals: entries.map((e) => e.portal), target, supervised });
+    const shared: Shared = { runId, candidateId, profile, target, supervised, lanes: [], done: [], pausedLanes: [], board: [], log: [{ t: Date.now(), text: `starting for ${profile.candidate.name} on ${entries.length} portal${entries.length === 1 ? "" : "s"} at once`, lane: "" }] };
     const lanes: Lane[] = [];
 
     // One window per portal, staggered so every one stays partly in view (a fully hidden window is slowed down by the browser).
     for (const [i, entry] of entries.entries()) {
       const cfg = portalById(entry.portal)!;
-      const win = await chrome.windows.create({ url: cfg.search(entry.searches[0], { remoteOnly: profile.remoteOnly, market: profile.market }), focused: i === 0, left: 30 + i * 60, top: 30 + i * 45, width: 1280, height: 860 }).catch(() => undefined);
+      const url = cfg.search(entry.searches[0], { remoteOnly: profile.remoteOnly, market: profile.market });
+      // The browser refuses a window that would be mostly off a small screen: then it chooses the place and size itself.
+      const win = await chrome.windows.create({ url, focused: i === 0, left: 30 + i * 60, top: 30 + i * 45, width: 1280, height: 860 }).catch(() => chrome.windows.create({ url, focused: i === 0 }).catch(() => undefined));
       const tabId = win?.tabs?.[0]?.id;
       if (tabId === undefined) continue;
       lanes.push({ portal: entry.portal, name: cfg.name, tabId, entry, si: 0, page: 0, pageCards: 0, stage: "search", seq: 1, queue: [], qi: -1, seen: [], applied: 0, skipped: 0, failed: 0, job: { steps: 0, startedAt: 0, notBefore: 0, history: [] }, activeTabId: tabId, extTabs: [], lastAlive: Date.now() });
@@ -382,7 +395,7 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
   if (type.startsWith("bridge:")) {
     switch (type) {
       case "bridge:PING":
-        return { installed: true, paired: !!config && config.server === origin, running: !!(await loadShared()) };
+        return { installed: true, supervises: true, paired: !!config && config.server === origin, running: !!(await loadShared()) };
       case "bridge:PAIR": {
         const host = origin ? new URL(origin) : null;
         const secure = host && (host.protocol === "https:" || host.hostname === "localhost" || host.hostname === "127.0.0.1");
@@ -392,7 +405,7 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
       }
       case "bridge:START":
         if (!config || config.server !== origin) return { ok: false, error: "This page is not the portal the extension is connected to." };
-        return startRun(config, String(message.candidateId ?? ""), Array.isArray(message.portals) ? (message.portals as Array<{ id: string; url?: string }>) : [], Math.max(1, Math.min(200, Number(message.target) || 10)));
+        return startRun(config, String(message.candidateId ?? ""), Array.isArray(message.portals) ? (message.portals as Array<{ id: string; url?: string }>) : [], Math.max(1, Math.min(200, Number(message.target) || 10)), message.supervised === true);
       case "bridge:STOP":
         await mutateShared((s) => {
           s.stopRequested = true;
@@ -562,7 +575,7 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
         await saveLane(lane);
         const view = viewFor(shared, lane);
         if (lane.stage === "search" && tabId === lane.tabId) return { kind: "search", seq: lane.seq, portal: lane.portal, spec: lane.entry.searches[lane.si], page: lane.page, view };
-        if (lane.stage === "job") return { kind: "job", seq: lane.seq, portal: lane.portal, job: lane.queue[lane.qi], candidate: shared.profile.candidate, notBefore: lane.job.notBefore, history: lane.job.history, view };
+        if (lane.stage === "job") return { kind: "job", seq: lane.seq, portal: lane.portal, job: lane.queue[lane.qi], candidate: shared.profile.candidate, notBefore: lane.job.notBefore, history: lane.job.history, supervised: !!shared.supervised, view };
         return null;
       }
 
@@ -588,10 +601,28 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
 
       case "agent:state": {
         const paused = message.state === "PAUSED";
+        // Time spent waiting for a person doesn't use up the job's time.
+        if (paused) lane.job.pausedAt ??= Date.now();
+        else if (lane.job.pausedAt) {
+          lane.job.startedAt += Date.now() - lane.job.pausedAt;
+          lane.job.pausedAt = undefined;
+        }
+        if (paused && shared.supervised) {
+          const tab = await chrome.tabs.update(tabId, { active: true }).catch(() => undefined);
+          if (tab) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+        }
         await mutateShared((s) => {
           s.pausedLanes = paused ? [...new Set([...s.pausedLanes, lane.portal])] : s.pausedLanes.filter((p) => p !== lane.portal);
         });
         if (typeof message.text === "string") await logLine(config, lane, message.text);
+        await saveLane(lane);
+        return { ok: true };
+      }
+
+      case "agent:review": {
+        // One application can be checked more than once (the site refused it, or it has two sending steps): corrections add up, the last word counts.
+        const corrected = Array.isArray(message.corrected) ? message.corrected.map(String) : [];
+        lane.job.review = { decision: String(message.decision), corrected: [...new Set([...(lane.job.review?.corrected ?? []), ...corrected])].slice(0, 20) };
         await saveLane(lane);
         return { ok: true };
       }
