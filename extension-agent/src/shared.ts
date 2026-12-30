@@ -37,7 +37,7 @@ export interface View {
   supervised?: boolean;
 }
 
-export const AGENT_VERSION = "2.7.0";
+export const AGENT_VERSION = "2.9.0";
 export const MAX_PAGES = 3;
 export const STEP_BUDGET = 70;
 export const JOB_BUDGET_MS = 14 * 60_000;

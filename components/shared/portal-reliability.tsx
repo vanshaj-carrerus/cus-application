@@ -44,7 +44,7 @@ export function PortalReliabilityCard({ portals, refreshKey, disabled, onStart }
           </p>
         </div>
         {failed && <p className="text-xs text-red-600">The portal results couldn&rsquo;t be loaded.</p>}
-        <div className="overflow-x-auto">
+        <div className="relative overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="text-slate-500">
               <tr>

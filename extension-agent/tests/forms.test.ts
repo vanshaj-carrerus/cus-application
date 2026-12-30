@@ -266,3 +266,30 @@ function combo(options: string[]) {
       });
     </script>`;
 }
+
+describe("boxes that look answered but are not", { concurrency: 4 }, () => {
+  const phone = (value: string, own: string, attrs = 'type="tel"', label = "Contact No. *") =>
+    open(field(label, `<input ${attrs} value="${value}">`)).then((page) =>
+      page.evaluate(({ c }) => { const f = T.collectFields(document.body, false)[0]; return { needs: f.needs, answer: T.quickAnswer(f, c, false) }; }, { c: { ...CANDIDATE, phone: own } })
+    );
+
+  it("a phone box that only shows a country's code gets the whole number", async () => {
+    assert.deepEqual(await phone("+91", "9876543210"), { needs: true, answer: "+919876543210" });
+    assert.deepEqual(await phone("+91 ", "09876543210", "", "Phone"), { needs: true, answer: "+919876543210" });
+    assert.deepEqual(await phone("+91", "+91 98765 43210"), { needs: true, answer: "+919876543210" });
+    assert.deepEqual(await phone("+91", "+1 555 010 9999"), { needs: true, answer: "+15550109999" }, "the candidate's own country wins");
+    assert.equal((await phone("+91 98765 43210", "9876543210")).needs, false, "a full number is left alone");
+  });
+
+  it("an experience that starts at 0 is asked once; other zeros are left alone", async () => {
+    const page = await open(field("No. of Experience *", '<input value="0">') + field("Open offers", '<input value="0">'));
+    assert.deepEqual((await read(page)).map((q) => q.needs), [true, false]);
+    await fill(page, { Experience: "0" });
+    assert.deepEqual((await read(page)).map((q) => q.needs), [false, false], "a fresher's own 0 is an answer");
+  });
+
+  it("a plain red 'is required' under a box is its error; a grey hint is not", async () => {
+    const page = await open('<div><div><label>City</label><input value="x"></div><p style="color:rgb(211,47,47)">City is required</p></div><div><div><label>Area</label><input value="y"></div><p style="color:rgb(90,90,90)">Area is required</p></div>');
+    assert.deepEqual((await read(page)).map((q) => q.error), ["City is required", undefined]);
+  });
+});

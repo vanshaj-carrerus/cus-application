@@ -101,7 +101,7 @@ export function PermissionsTab({ onChanged, notify }: { onChanged: () => void; n
         admins also on those of the recruiters and hiring managers in their departments and teams, and super admins on everyone.
       </p>
 
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+      <div className="relative overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="w-full min-w-225 border-separate border-spacing-0 text-sm">
           <thead>
             <tr>
@@ -199,8 +199,8 @@ function RoleHeader({ role, canEdit, draft, onReset }: { role: RolePermissionsVi
       <div className="text-sm font-semibold text-slate-900">{role.label}</div>
       <div className="mt-0.5 font-normal">{plural(role.activeUsers, "active user")}</div>
       <div className="mt-1 flex min-h-5 flex-wrap items-center justify-center gap-1 font-normal">
-        {role.role === "SUPER_ADMIN" && <span className="rounded bg-slate-900 px-1.5 py-px text-[10px] text-white">Always everything</span>}
-        {role.customized && <span className="rounded bg-blue-50 px-1.5 py-px text-[10px] text-blue-700">Customised</span>}
+        {role.role === "SUPER_ADMIN" && <span className="rounded bg-brand-700 px-1.5 py-px text-[10px] text-white">Always everything</span>}
+        {role.customized && <span className="rounded bg-brand-50 px-1.5 py-px text-[10px] text-brand-700">Customised</span>}
         {canEdit && role.editable && !atDefaults && (
           <button type="button" onClick={onReset} className="inline-flex items-center gap-0.5 rounded px-1 text-[10px] text-slate-500 underline-offset-2 hover:text-slate-900 hover:underline">
             <RotateCcw className="h-3 w-3" /> Defaults
@@ -227,7 +227,7 @@ function Cell(props: { role: RolePermissionsView; permission: Permission; canEdi
     <label className={cn("inline-flex h-7 w-7 items-center justify-center rounded-md", changed && "bg-amber-100 ring-1 ring-amber-300", canEdit ? "cursor-pointer" : "cursor-default")}>
       <input
         type="checkbox"
-        className="h-4 w-4 accent-slate-900 disabled:cursor-default"
+        className="h-4 w-4 accent-brand-600 disabled:cursor-default"
         checked={checked}
         disabled={!canEdit}
         onChange={props.onToggle}

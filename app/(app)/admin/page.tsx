@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Page, PageHeader, StatStrip } from "@/components/ui/page";
+import { statusLabel } from "@/lib/status-label";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 
@@ -42,13 +44,13 @@ export default function AdminPage() {
   }, []);
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-4">
-      <h1 className="text-xl font-semibold text-slate-900">Admin — System Monitoring</h1>
+    <Page width="medium">
+      <PageHeader title="Admin" description="System health and who is applying." />
 
       {!health ? (
         <Skeleton className="h-48 w-full" />
       ) : (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-3">
           <StatusCard label="Database" status={health.database?.status} />
           <StatusCard label="Job API" status={health.jobApi?.lastSync?.status ?? "NO SYNC YET"} />
           <StatusCard label="AI API" status={health.aiApi?.status} />
@@ -58,7 +60,7 @@ export default function AdminPage() {
       {health?.aiApi && (
         <Card>
           <CardHeader>
-            <CardTitle>AI Usage</CardTitle>
+            <CardTitle>AI usage</CardTitle>
           </CardHeader>
           <CardContent className="flex gap-6 text-sm">
             <div>
@@ -76,21 +78,23 @@ export default function AdminPage() {
       {health?.jobApi?.lastSync && (
         <Card>
           <CardHeader>
-            <CardTitle>Last Job Sync</CardTitle>
+            <CardTitle>Last job sync</CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-slate-700">
-            {health.jobApi.lastSync.status} — {health.jobApi.lastSync.fetched} jobs fetched at{" "}
+            {statusLabel(health.jobApi.lastSync.status)}: {health.jobApi.lastSync.fetched} jobs fetched at{" "}
             {new Date(health.jobApi.lastSync.at).toLocaleString()}
           </CardContent>
         </Card>
       )}
 
       {queue && (
-        <div className="grid grid-cols-3 gap-3">
-          <StatusTile label="Ready to apply" value={queue.ready} />
-          <StatusTile label="Open in a browser" value={queue.inBrowser} />
-          <StatusTile label="Needs preparing" value={queue.needsPreparing} />
-        </div>
+        <StatStrip
+          items={[
+            { label: "Ready to apply", value: queue.ready },
+            { label: "Open in a browser", value: queue.inBrowser },
+            { label: "Needs preparing", value: queue.needsPreparing },
+          ]}
+        />
       )}
 
       <Card>
@@ -103,7 +107,7 @@ export default function AdminPage() {
           ) : members.length === 0 ? (
             <p className="text-sm text-slate-500">No applications have been submitted through the apply queue yet.</p>
           ) : (
-            <table className="w-full text-sm">
+            <div className="relative overflow-x-auto"><table className="w-full min-w-md text-sm tabular-nums">
               <thead>
                 <tr className="text-left text-xs text-slate-500">
                   <th className="py-1 font-medium">Team member</th>
@@ -124,7 +128,7 @@ export default function AdminPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           )}
         </CardContent>
       </Card>
@@ -135,7 +139,7 @@ export default function AdminPage() {
             <CardTitle>Candidates with the most applications</CardTitle>
           </CardHeader>
           <CardContent>
-            <table className="w-full text-sm">
+            <div className="relative overflow-x-auto"><table className="w-full min-w-md text-sm tabular-nums">
               <thead>
                 <tr className="text-left text-xs text-slate-500">
                   <th className="py-1 font-medium">Candidate</th>
@@ -156,35 +160,24 @@ export default function AdminPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </table></div>
           </CardContent>
         </Card>
       )}
 
       <Card>
         <CardHeader>
-          <CardTitle>User Management</CardTitle>
+          <CardTitle>User management</CardTitle>
         </CardHeader>
         <CardContent className="text-sm text-slate-500">
           Invite people, change roles and permissions, and deactivate or delete accounts in{" "}
-          <Link href="/admin/users" className="font-medium text-slate-900 underline underline-offset-2">
+          <Link href="/admin/users" className="font-medium text-brand-600 underline underline-offset-2">
             Users &amp; roles
           </Link>
           .
         </CardContent>
       </Card>
-    </div>
-  );
-}
-
-function StatusTile({ label, value }: { label: string; value: number }) {
-  return (
-    <Card>
-      <CardContent className="p-4">
-        <div className="text-xl font-semibold text-slate-900">{value}</div>
-        <div className="text-xs text-slate-500">{label}</div>
-      </CardContent>
-    </Card>
+    </Page>
   );
 }
 
@@ -194,8 +187,8 @@ function StatusCard({ label, status }: { label: string; status?: string }) {
     <Card>
       <CardContent className="p-4">
         <div className="text-xs text-slate-500">{label}</div>
-        <Badge variant={up ? "success" : "danger"} className="mt-1">
-          {status ?? "UNKNOWN"}
+        <Badge variant={up ? "success" : status === "NO SYNC YET" ? "secondary" : "danger"} className="mt-1">
+          {statusLabel(status ?? "UNKNOWN")}
         </Badge>
       </CardContent>
     </Card>

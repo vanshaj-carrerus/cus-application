@@ -2,9 +2,11 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ArrowRight, FileText } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { EmptyState, Page, PageHeader, StatStrip } from "@/components/ui/page";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Badge } from "@/components/ui/badge";
+import { statusLabel } from "@/lib/status-label";
 
 interface CandidateProfile {
   name: string;
@@ -29,7 +31,7 @@ export default function PortalOverviewPage() {
       .finally(() => setLoading(false));
   }, []);
 
-  if (loading) return <Skeleton className="h-64 w-full max-w-3xl" />;
+  if (loading) return <Skeleton className="h-64 w-full mx-auto max-w-4xl" />;
 
   const counts = applications.reduce<Record<string, number>>((acc, a) => {
     acc[a.status] = (acc[a.status] ?? 0) + 1;
@@ -37,44 +39,36 @@ export default function PortalOverviewPage() {
   }, {});
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-4">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900">Welcome, {candidate?.name}</h1>
-        {candidate?.aiProfile?.headline && <p className="text-sm text-slate-500">{candidate.aiProfile.headline}</p>}
-      </div>
+    <Page width="medium">
+      <PageHeader
+        title={candidate?.name ? `Welcome, ${candidate.name.split(" ")[0]}` : "Welcome"}
+        description={candidate?.aiProfile?.headline}
+        actions={
+          <Button asChild variant="outline">
+            <Link href="/portal/profile">Update my profile</Link>
+          </Button>
+        }
+      />
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Your Applications</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {applications.length === 0 ? (
-            <p className="text-sm text-slate-500">No applications yet. Your recruiting team finds matching jobs, prepares a tailored resume and cover letter for each, and applies for you. Check back soon.</p>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {Object.entries(counts).map(([status, count]) => (
-                <Badge key={status} variant="info">
-                  {status.replace(/_/g, " ")}: {count}
-                </Badge>
-              ))}
-            </div>
+      <section aria-labelledby="your-applications">
+        <div className="mb-3 flex items-baseline justify-between gap-3">
+          <h2 id="your-applications" className="text-lg font-semibold text-slate-900">
+            Your applications
+          </h2>
+          {applications.length > 0 && (
+            <Link href="/portal/applications" className="group inline-flex items-center gap-1 text-sm font-medium text-brand-600">
+              See all {applications.length} <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />
+            </Link>
           )}
-          <Link href="/portal/applications" className="mt-3 inline-block text-sm text-slate-700 underline">
-            View all applications →
-          </Link>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Quick Links</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-2 text-sm">
-          <Link href="/portal/profile" className="text-slate-700 underline">
-            Update your profile & preferences
-          </Link>
-        </CardContent>
-      </Card>
-    </div>
+        </div>
+        {applications.length === 0 ? (
+          <EmptyState icon={FileText} title="No applications yet">
+            Your recruiting team finds matching jobs, prepares a tailored resume and cover letter for each, and applies for you. Check back soon.
+          </EmptyState>
+        ) : (
+          <StatStrip items={Object.entries(counts).map(([status, count]) => ({ label: statusLabel(status), value: count, href: "/portal/applications" }))} />
+        )}
+      </section>
+    </Page>
   );
 }

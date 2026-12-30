@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { ExternalLink, Link2, Play, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { confirmAction } from "@/components/ui/feedback";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -102,7 +103,7 @@ export function PortalsPanel({ candidateId }: { candidateId?: string }) {
   }
 
   async function disconnect(c: Connection) {
-    if (!confirm("Disconnect this account?")) return;
+    if (!(await confirmAction({ title: "Disconnect this account?", action: "Disconnect", destructive: true }))) return;
     await fetch(`/api/portals/connections/${c._id}`, { method: "DELETE" });
     await load();
   }
@@ -222,7 +223,7 @@ export function PortalsPanel({ candidateId }: { candidateId?: string }) {
                     </div>
                   ) : (
                     <div className="flex items-center gap-2">
-                      <Button size="sm" variant={conn ? "outline" : "default"} onClick={() => open(portal)}>
+                      <Button size="sm" variant="outline" onClick={() => open(portal)}>
                         <Link2 className="mr-1 h-3.5 w-3.5" />
                         {conn ? "Update" : "Connect"}
                       </Button>

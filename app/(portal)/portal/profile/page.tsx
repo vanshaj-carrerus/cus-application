@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Page, PageHeader } from "@/components/ui/page";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApplicationDetailsCard } from "@/components/shared/application-details-card";
 import { SavedAnswersPanel } from "@/components/shared/saved-answers-panel";
@@ -129,8 +130,8 @@ export default function PortalProfilePage() {
   const searchPlaces = cities.length ? cities : home ? [home] : [];
 
   return (
-    <div className="mx-auto flex max-w-2xl flex-col gap-4">
-      <h1 className="text-xl font-semibold text-slate-900">My Profile</h1>
+    <Page width="narrow">
+      <PageHeader title="My profile" description="What goes into your applications, and what we search for." />
 
       <Card>
         <CardHeader>
@@ -155,7 +156,7 @@ export default function PortalProfilePage() {
 
           <div className="text-xs font-medium text-slate-600">Where you live</div>
           <p className="-mt-2 text-xs text-slate-400">Forms ask for this, and it is the city jobs are searched in unless you choose other cities below.</p>
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid gap-3 sm:grid-cols-3">
             <Input placeholder="City" value={form.city} onChange={set("city")} />
             <Input placeholder="State / region" value={form.state} onChange={set("state")} />
             <Input placeholder="Country" value={form.country} onChange={set("country")} />
@@ -227,6 +228,6 @@ export default function PortalProfilePage() {
       <ApplicationDetailsCard key={detailsKey} endpoint="/api/portal/me" audience="candidate" />
 
       <SavedAnswersPanel baseUrl="/api/portal/answers" audience="candidate" />
-    </div>
+    </Page>
   );
 }

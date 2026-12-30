@@ -76,7 +76,7 @@ export function UnitPicker(props: { departments: OrgDepartment[]; role: Role; va
 function Check(props: { checked: boolean; disabled?: boolean; onChange: () => void; label: string; ariaLabel?: string; strong?: boolean }) {
   return (
     <label className={cn("flex items-center gap-2 py-0.5 text-sm", props.strong ? "font-medium text-slate-900" : "text-slate-700", props.disabled ? "opacity-60" : "cursor-pointer")}>
-      <input type="checkbox" className="h-4 w-4 accent-slate-900" checked={props.checked} disabled={props.disabled} onChange={props.onChange} aria-label={props.ariaLabel} />
+      <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={props.checked} disabled={props.disabled} onChange={props.onChange} aria-label={props.ariaLabel} />
       {props.label}
     </label>
   );

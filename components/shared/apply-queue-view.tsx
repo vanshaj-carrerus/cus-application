@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Card, CardContent } from "@/components/ui/card";
+import { confirmAction, toast } from "@/components/ui/feedback";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Page, PageHeader, StatStrip } from "@/components/ui/page";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -145,25 +148,27 @@ export function ApplyQueueView({ fixedCandidateId }: { fixedCandidateId?: string
   const outcome = (id: string, value: "APPLIED" | "RESET") => call(id, `/api/applications/${id}/outcome`, { method: "POST", body: JSON.stringify({ outcome: value }) });
 
   return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-4">
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900">Apply queue</h1>
-          <p className="mt-1 text-sm text-slate-600">
+    <Page>
+      <PageHeader
+        title="Apply queue"
+        description={
+          <>
             Resume and cover letter are ready for each job. Click <b>Apply</b>: the job opens in a new tab of your browser, you sign in and click through, and the extension fills in the forms. You press Submit.
-          </p>
-        </div>
-        {!fixedCandidateId && (
-        <select className="h-9 min-w-55 rounded-md border border-slate-200 px-2 text-sm" value={candidateId} onChange={(e) => setCandidateId(e.target.value)}>
+          </>
+        }
+        actions={
+!fixedCandidateId && (
+        <NativeSelect aria-label="Candidate" className="min-w-52" value={candidateId} onChange={(e) => setCandidateId(e.target.value)}>
           <option value="">All candidates</option>
           {candidates.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}
             </option>
           ))}
-        </select>
-        )}
-      </div>
+        </NativeSelect>
+        )
+        }
+      />
 
       <Card>
         <CardContent className="flex flex-col gap-3 py-4">
@@ -173,22 +178,24 @@ export function ApplyQueueView({ fixedCandidateId }: { fixedCandidateId?: string
       </Card>
 
       {summary && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <Stat label={fixedCandidateId ? "Applied today" : "You applied today"} value={summary.me.today} />
-          <Stat label={fixedCandidateId ? "Applied, last 7 days" : "You, last 7 days"} value={summary.me.week} />
-          <Stat label={fixedCandidateId ? "Ready to apply" : "Ready to apply (team)"} value={summary.queue.ready} />
-          <Stat label={fixedCandidateId ? "Open in a browser" : "Open in a browser (team)"} value={summary.queue.inBrowser} />
-        </div>
+        <StatStrip
+          items={[
+          { label: fixedCandidateId ? "Applied today" : "You applied today", value: summary.me.today },
+          { label: fixedCandidateId ? "Applied, last 7 days" : "You, last 7 days", value: summary.me.week },
+          { label: fixedCandidateId ? "Ready to apply" : "Ready to apply (team)", value: summary.queue.ready },
+          { label: fixedCandidateId ? "Open in a browser" : "Open in a browser (team)", value: summary.queue.inBrowser },
+        ]}
+        />
       )}
 
       <HelperSetup />
 
-      <div className="flex gap-1 border-b border-slate-200">
+      <div className="flex gap-1 overflow-x-auto overflow-y-hidden border-b border-slate-200 [scrollbar-width:none]">
         {TABS.map((t) => (
           <button
             key={t.id}
             onClick={() => setTab(t.id)}
-            className={`-mb-px border-b-2 px-3 py-2 text-sm font-medium ${tab === t.id ? "border-slate-900 text-slate-900" : "border-transparent text-slate-500 hover:text-slate-800"}`}
+            className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors ${tab === t.id ? "border-brand-600 text-slate-900" : "border-transparent text-slate-500 hover:text-slate-800"}`}
           >
             {t.label} <span className="ml-1 rounded-full bg-slate-100 px-1.5 text-xs">{counts[t.id]}</span>
           </button>
@@ -236,7 +243,7 @@ export function ApplyQueueView({ fixedCandidateId }: { fixedCandidateId?: string
                       </a>
                     )}
                     {r.coverLetter && (
-                      <button onClick={() => navigator.clipboard.writeText(r.coverLetter!)} className="inline-flex items-center gap-1 hover:text-slate-900">
+                      <button onClick={() => navigator.clipboard.writeText(r.coverLetter!).then(() => toast.success("Cover letter copied."), () => toast.error("The browser didn't allow copying."))} className="inline-flex items-center gap-1 hover:text-slate-900">
                         <ClipboardCopy className="size-3.5" /> Copy cover letter
                       </button>
                     )}
@@ -249,10 +256,10 @@ export function ApplyQueueView({ fixedCandidateId }: { fixedCandidateId?: string
                   {r.failureReason && (r.automationStatus === "READY_TO_APPLY" || r.automationStatus === "QUEUED") && <div className="mt-1 text-xs text-amber-700">Last try: {r.failureReason}</div>}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
                   {r.automationStatus === "READY_TO_APPLY" && (
                     <>
-                      <Button variant="ghost" size="sm" disabled={busyId === r._id} onClick={() => confirm("Mark this as already applied?") && outcome(r._id, "APPLIED")}>
+                      <Button variant="ghost" size="sm" disabled={busyId === r._id} onClick={async () => (await confirmAction({ title: "Mark this as already applied?", text: "It leaves the queue and counts as an application you sent.", action: "Mark applied" })) && outcome(r._id, "APPLIED")}>
                         Mark applied
                       </Button>
                       <Button disabled={busyId === r._id} onClick={() => apply(r._id)}>
@@ -317,17 +324,6 @@ export function ApplyQueueView({ fixedCandidateId }: { fixedCandidateId?: string
           ))}
         </div>
       )}
-    </div>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: number }) {
-  return (
-    <Card>
-      <CardContent className="p-4">
-        <div className="text-xl font-semibold text-slate-900">{value}</div>
-        <div className="text-xs text-slate-500">{label}</div>
-      </CardContent>
-    </Card>
+    </Page>
   );
 }

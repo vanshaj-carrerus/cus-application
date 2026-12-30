@@ -1,8 +1,10 @@
 import { activeDialog, byIndex, clean, deepAll, errorNear, labelOf, pause, press, setNative, signature, sleep, snapshotPage, visible, waitChange, waitFor, bestOption } from "./dom";
-import { applyAnswers, attachFile, collectFields, hasCountryCodeSelect, loadResume, quickAnswer, quickCheckbox, type Answer, type Candidate, type Field } from "./forms";
+import { applyAnswers, attachFile, collectFields, hasCountryCodeSelect, loadResume, readLists, quickAnswer, quickCheckbox, type Answer, type Candidate, type Field } from "./forms";
 import { captchaAnswered, captchaShowing, clearCaptcha } from "./captcha";
 import { applyByEmail, emailApplyTarget, mailtoAddress } from "./email";
+import { asksPosition, inEnquiryForm, isApplyButton, otherJobOf, otherJobOnForm, pageIsOurs, positionOption, readListing, sendsForm, STARTS, wordsOn, type Listing } from "./guard";
 import { oauthStep } from "./oauth";
+import { pressLink } from "./open";
 import { drawOverlay } from "./overlay";
 import { portalById, portalForHost, type PortalConfig, type SearchSpec } from "./portals";
 import { answersNow, askPerson, correctedLabels, mightSend, type Decision, type Prompt } from "./review";
@@ -18,6 +20,8 @@ import type { JobCard, Outcome, View } from "./shared";
 export type Send = <T = unknown>(message: Record<string, unknown>) => Promise<T | null>;
 export const send: Send = (message) =>
   new Promise((resolve) => {
+    // An answer that never comes must not hold the page up for good.
+    setTimeout(() => resolve(null), 5 * 60_000);
     try {
       chrome.runtime.sendMessage(message, (response) => resolve(chrome.runtime.lastError ? null : response));
     } catch {
@@ -43,12 +47,14 @@ export const currentView = () => lastView;
 
 /* ── search pages ─────────────────────────────────────────────────────── */
 
-const NOISE = /^(promoted|viewed|easy apply|actively (reviewing|recruiting)|be an early applicant|apply|save|new|featured|sponsored|with verification|hiring|\d+\s*(applicants?|days?|hours?|weeks?|minutes?)|.*\bago$|[$₹€£].*|\d+[\d,.]*\s*(k|lpa|inr).*)/i;
+const NOISE = /^(promoted|viewed|easy apply|actively (reviewing|recruiting)|be an early applicant|apply|save|new|featured|sponsored|with verification|hiring|\d+\s*(applicants?|days?|hours?|weeks?|minutes?)|.*\bago$|[$₹€£].*|\d+[\d,.]*\s*(k|lpa|inr).*|filter jobs by|not disclosed|(\d(\.\d)?|\d+[\d,]*\s*reviews?|\d+\s*-\s*\d+\s*yrs?)$)/i;
 
 const scrollerOf = (el: Element | null): HTMLElement | null => {
   for (let n = el?.parentElement ?? null; n; n = n.parentElement) if (/auto|scroll/.test(getComputedStyle(n).overflowY) && n.scrollHeight > n.clientHeight + 40) return n;
   return null;
 };
+
+const part = (box: HTMLElement, selector?: string) => (selector ? clean(box.querySelector<HTMLElement>(selector)?.innerText) || undefined : undefined);
 
 function readCards(cfg: PortalConfig): JobCard[] {
   const found = new Map<string, JobCard>();
@@ -69,7 +75,7 @@ function readCards(cfg: PortalConfig): JobCard[] {
     const title = (text.split("\n")[0] || lines[0] || "").slice(0, 160);
     if (!title || title.length < 3) continue;
     const rest = lines.filter((l) => l !== title && !l.startsWith(title) && !NOISE.test(l));
-    found.set(id, { id, title, company: rest[0], location: rest[1], url: a.href, card: lines.filter((l) => l !== title).join(" | ").slice(0, 300), easy: lines.some((l) => /easy apply|quick apply|1-click/i.test(l)), applied: lines.some((l) => /^applied$/i.test(l)) });
+    found.set(id, { id, title, company: part(box, cfg.company) ?? rest[0], location: part(box, cfg.place) ?? (cfg.company ? undefined : rest[1]), url: a.href, card: lines.filter((l) => l !== title).join(" | ").slice(0, 300), easy: lines.some((l) => /easy apply|quick apply|1-click/i.test(l)), applied: lines.some((l) => /^applied$/i.test(l)) });
   }
   return [...found.values()];
 }
@@ -183,7 +189,7 @@ export async function runSearch(task: SearchTask) {
 export interface JobTask {
   seq: number;
   portal: string;
-  job: { id: string; title: string; company?: string; location?: string; url?: string };
+  job: { id: string; title: string; company?: string; location?: string; url?: string; also?: string };
   candidate: Candidate;
   notBefore: number;
   history: string[];
@@ -203,8 +209,118 @@ interface Ctx {
   mailTo?: string;
   codeTries?: number;
   gaveUpOnce?: boolean;
+  /** Required values the candidate's profile does not hold, on the page as it is now. Nothing is invented for them. */
+  missing: string[];
+  /** How many times the AI found no way forward, and whether the job's own page was reopened to try again. */
+  giveUps: number;
+  reopened: boolean;
+  /** Ticks in a row in which the AI could not be reached. */
+  aiDown: number;
+  /** Other jobs met on the way to this one: named when the job ends without its own Apply button having been found. */
+  others: string[];
+  /** Clicks the AI asked for that belonged to another job. */
+  refused: number;
+  /** The job's own Apply button in a list of jobs was pressed on this page. */
+  listPresses: number;
+  listMoved: boolean;
+  /** The AI was asked which title in the list is this job. */
+  picked: boolean;
+  /** Endings the AI claimed that the page did not prove, and what to try instead. */
+  disputes: number;
+  advice?: string;
+  /** "Already applied" / "closed" wording on this page that turned out not to be about this job. */
+  notEnded: boolean;
 }
 type Result = { outcome: Outcome; reason?: string } | null;
+
+/**
+ * A job that could not be finished is never dropped at the first obstacle. It ends as "needs a person" when a value the profile lacks is
+ * what is in the way, otherwise as failed, with the reason the page gave.
+ */
+function unfinished(c: Ctx, reason: string): { outcome: Outcome; reason: string } {
+  if (c.missing.length) return { outcome: "NEEDS_HUMAN", reason: `The candidate's profile has no value for: ${c.missing.join("; ")}. Add it to the profile and retry.` };
+  return { outcome: "FAILED", reason };
+}
+
+/** The job's own opening was not found, or the page is another job's: a person looks, and nothing is sent. */
+const wrongJob = (c: Ctx): { outcome: Outcome; reason: string } => ({
+  outcome: "NEEDS_HUMAN",
+  reason: `Nothing was sent: ${location.hostname} shows ${c.others.slice(0, 4).map((t) => `"${t.slice(0, 50)}"`).join(", ")}, not "${c.task.job.title}"`,
+});
+const sawOther = (c: Ctx, ...titles: string[]) => (c.others = [...new Set([...c.others, ...titles])]);
+/** A page of the portal the job was found on (its Apply button was already matched to the job by opening the job's own address). */
+const onPortal = (c: Ctx) => !!c.cfg && c.cfg.id !== "WEB" && c.cfg.hostRe.test(location.hostname);
+
+type Claim = "applied" | "already_applied" | "not_available";
+/**
+ * Before a job is skipped, or counted as sent on the AI's word: several AI models must agree and quote the words on the page that prove it.
+ * Null means the claim does not stand and the work goes on. `seen`: the page's own wording was matched here, so it stands when no AI can be reached.
+ */
+async function confirmed(c: Ctx, claim: Claim, reason: string, seen: boolean): Promise<Result> {
+  const outcome: Outcome = claim === "applied" ? "APPLIED" : "SKIPPED";
+  const words = claim === "already_applied" ? "Already applied" : claim === "not_available" ? "The job is closed" : "Sent";
+  await note(`checking with several AI models: ${words.toLowerCase()}?`);
+  const snap = snapshotPage();
+  const r = await send<{ verdict?: { final: boolean; reason: string; evidence?: string; next?: string } | null }>({ type: "agent:verdict", claim, reason, snapshot: snap, job: { title: c.task.job.title, company: c.task.job.company }, history: c.task.history.slice(-12) });
+  const v = r?.verdict;
+  if (v?.final) return { outcome, reason: `${words}: ${v.reason}${v.evidence ? ` (the page says "${v.evidence}")` : ""}` };
+  if (!v && seen) return { outcome, reason: `${words}: ${reason}` };
+  c.disputes++;
+  c.notEnded = true;
+  c.advice = v?.next;
+  c.task.history.push(`"${words}" was not true: ${(v?.reason ?? "no proof on the page").slice(0, 80)}`);
+  await note(`not so: ${v?.reason ?? "the page does not prove it"}. Carrying on`);
+  if (c.disputes >= 4) return { outcome: "NEEDS_HUMAN", reason: `Could not finish and the page does not say why. Last look: ${(v?.reason ?? reason).slice(0, 160)}` };
+  return null;
+}
+
+/** "Apply on company site" and its like, on a portal's page. */
+const TO_COMPANY = /\b(company|employer)('?s)?\b|externally|external site/i;
+/** The portal's page after it sent the candidate on. Nothing has been applied for yet. */
+const SENT_AWAY = /redirect(ed|ing)?\b.{0,60}\b(company|employer|external)|(complete|continue|finish) (your|the) application (on|at)\b/i;
+const sameJobPage = (c: Ctx) => {
+  const url = c.task.job.url;
+  if (c.cfg?.jobId(location.href) === c.task.job.id) return true;
+  try {
+    return !!url && new URL(url).pathname === location.pathname;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The portal handed the candidate over to the company's site, and this tab still shows the portal. The company's page is what counts: it is
+ * waited for, then looked for on this page, then asked for again from the job's own page.
+ */
+async function goToCompany(c: Ctx, presses: number, opened: number): Promise<Result> {
+  const here = location.href;
+  // Counted however the portal worded its button, so going back can never go round for ever.
+  if (presses === 0) await send({ type: "agent:sentAway" });
+  await note(`${c.cfg?.name}: sent on to the company's site; nothing is applied for yet, following it`);
+  const left = await waitFor(async () => {
+    const tick = await send<{ active: boolean }>({ type: "agent:tick" });
+    return location.href !== here || tick?.active === false;
+  }, 5_000, 1_000);
+  if (left) return null;
+  const outside = (a: HTMLAnchorElement) => /^https?:/i.test(a.href) && !c.cfg!.hostRe.test(new URL(a.href).hostname);
+  const links = deepAll<HTMLAnchorElement>("a[href]").filter((a) => visible(a) && outside(a) && !a.closest("footer, nav, header"));
+  const link = links.find((a) => /apply|continue|company|employer|click here|proceed|visit/i.test(clean(a.innerText)));
+  if (link && opened === 0) {
+    await note(`opening the company's page: ${new URL(link.href).hostname}`, true);
+    if ((await send<{ ok: boolean }>({ type: "agent:open", url: link.href }))?.ok) return null;
+  }
+  if (presses < 3 && c.task.job.url) {
+    await note("the company's page did not open; going back to the job to open it again", true);
+    location.assign(c.task.job.url);
+    await sleep(15_000);
+    return null;
+  }
+  return couldNotCross(c, opened);
+}
+const couldNotCross = (c: Ctx, opened: number): Result => ({
+  outcome: "NEEDS_HUMAN",
+  reason: opened > 0 ? `The company's site was opened ${opened} time${opened === 1 ? "" : "s"}, but the application could not be finished there` : `${c.cfg?.name} did not open the company's site after 3 tries. The job is still open: apply from its page`,
+});
 
 const SUCCESS = /(your )?application (has been |was )?(successfully )?(submitted|sent|received)|thank(s| you) for (applying|your application|your interest)|successfully (applied|submitted)|you('ve| have) (successfully )?applied|application complete|we('ve| have) received your application|applied successfully|application sent/i;
 const ALREADY = /you('ve| have)? already applied|\bapplied \d+ (minutes?|hours?|days?|weeks?|months?) ago|you applied (on|\d)/i;
@@ -225,22 +341,33 @@ interface Forward {
 }
 
 /** The button that moves the application on, by its words: the portal's key buttons and every ordinary form's. */
-function findForward(root: ParentNode, hasForm: boolean): Forward | null {
+function findForward(c: Ctx, root: ParentNode, fields: HTMLElement[]): Forward | null {
+  const hasForm = fields.length > 0;
+  let listing: Listing | undefined;
   let best: (Forward & { score: number }) | null = null;
   for (const el of deepAll<HTMLElement>('button, input[type="submit"], input[type="button"], a[role="button"], a[href], [role="button"]', root)) {
     if (!visible(el) || (el as HTMLButtonElement).disabled || el.getAttribute("aria-disabled") === "true" || el.matches('a[href^="mailto:" i]')) continue;
-    const label = clean((el as HTMLInputElement).value || el.getAttribute("aria-label") || el.innerText).slice(0, 80);
+    const label = wordsOn(el);
     const l = label.toLowerCase();
-    if (!l || l.length > 60 || BAD_BUTTON.test(l)) continue;
+    if (!l || l.length > 60 || BAD_BUTTON.test(l) || (!onPortal(c) && inEnquiryForm(el))) continue;
     let kind: Forward["kind"] | null = null;
     let score = 0;
-    if (/^(submit( (my|your|the))?( application)?|send( (my|your))? application|finish|complete( application)?|confirm( and submit)?)$/.test(l) || (hasForm && /^apply( now)?$/.test(l))) [kind, score] = ["submit", 100];
+    if (/^(submit( (my|your|the))?( application)?|send( (my|your))? application|finish|complete( application)?|confirm( and submit)?)$/.test(l) || (hasForm && /^apply( now)?$/.test(l) && sendsForm(el, fields))) [kind, score] = ["submit", 100];
     else if (/^review( your)?( application)?$/.test(l)) [kind, score] = ["review", 90];
     else if (/^(next|continue|save (and|&) continue|continue to .+|proceed|next step|continue application)$/.test(l)) [kind, score] = ["next", 80];
-    else if (!hasForm && /(^|\s)(easy apply|apply now|apply on (the )?(company|employer)|apply for (this )?job|apply to this job|apply with .+|quick apply|1-?click apply|i'?m interested|apply externally|apply)(\s|$)/.test(l) && !/applied|filter/.test(l)) [kind, score] = ["start", /easy apply/.test(l) ? 72 : /apply now|company/.test(l) ? 70 : 66];
+    else if (STARTS.test(l) && isApplyButton(el) && (!hasForm || !sendsForm(el, fields))) [kind, score] = ["start", /easy apply/.test(l) ? 72 : /apply now|company/.test(l) ? 70 : 66];
     if (!kind) continue;
     if (kind === "start" && (inFilterBar(el) || el.closest("header, nav, footer"))) continue;
-    if (!best || score > best.score) best = { el, kind, label, score };
+    if (best && score <= best.score) continue;
+    if (kind === "start") {
+      listing ??= readListing(document, c.task.job);
+      const other = otherJobOf(el, c.task.job, onPortal(c), listing);
+      if (other) {
+        sawOther(c, other);
+        continue;
+      }
+    }
+    best = { el, kind, label, score };
   }
   return best;
 }
@@ -380,14 +507,28 @@ async function perform(c: Ctx, actions: Array<Record<string, unknown>>, resume: 
           return null;
         }
         if (el) {
+          const other = otherJobOf(el, c.task.job, onPortal(c));
+          if (other) {
+            sawOther(c, other);
+            c.refused++;
+            await note(`not clicked: that is "${other.slice(0, 50)}", not ${c.task.job.title}`);
+            c.task.history.push(`click #${a.i} refused: it belongs to another job ("${other.slice(0, 50)}")`);
+            return c.refused >= 3 ? wrongJob(c) : null;
+          }
           const label = clean(el.innerText || (el as HTMLInputElement).value || el.getAttribute("aria-label"));
+          if (!onPortal(c) && mightSend(label) && inEnquiryForm(el)) {
+            await note(`not clicked: "${label.slice(0, 40)}" sends the site's contact form, not an application`);
+            c.task.history.push(`click #${a.i} refused: it sends a contact form, not an application`);
+            return ++c.refused >= 3 ? unfinished(c, "Only a contact form was found, no application for this job") : null;
+          }
           if (el.matches('button, a, input[type="submit"], input[type="button"], input[type="image"], [role="button"]') && sendsHere(label)) {
             const checked = await reviewForm(c, label.slice(0, 40));
             if (checked) return checked === "sent" ? null : checked;
           }
           if (/submit|apply|continue|next|send|finish|verify|sign|log ?in|register|create/i.test(clean(el.innerText || (el as HTMLInputElement).value))) await clearCaptchaIfAny();
           await note(`clicking "${clean(el.innerText || el.getAttribute("aria-label")).slice(0, 40)}"`, true);
-          press(el);
+          if (onPortal(c) && isApplyButton(el) && TO_COMPANY.test(label)) await send({ type: "agent:sentAway" });
+          await pressLink(send, el);
         }
         break;
       case "type":
@@ -527,11 +668,30 @@ async function oneTick(c: Ctx): Promise<Result> {
   const text = clean((dialog ?? document.body).innerText);
   const steps = (await send<{ steps: number }>({ type: "agent:steps" }))?.steps ?? 0;
 
-  // The page says it all: sent, already sent, or gone.
-  if (SUCCESS.test(text.slice(0, 2500)) && !/(required|please (enter|select|fill))/i.test(text.slice(0, 1500))) {
-    return steps === 0 && c.cfg && c.cfg.id !== "WEB" && portalForHost(location.hostname) ? { outcome: "SKIPPED", reason: "Already applied" } : { outcome: "APPLIED", reason: "The page confirmed the application" };
+  // On the portal after "Apply on company site": only the company's own page can say how the application ended.
+  if (onPortal(c) && !dialog) {
+    const tick = await send<{ sentAway?: number; opened?: number }>({ type: "agent:tick" });
+    const [away, opened] = [tick?.sentAway ?? 0, tick?.opened ?? 0];
+    if (!sameJobPage(c)) {
+      if ((away > 0 || SENT_AWAY.test(text.slice(0, 4000))) && !deepAll('input[type="password"]').some(visible)) return goToCompany(c, away, opened);
+    } else if (away >= 3) return couldNotCross(c, opened);
   }
-  if (steps === 0 && !dialog && ALREADY.test(text.slice(0, 4000))) return { outcome: "SKIPPED", reason: "Already applied" };
+
+  // The page says it all: sent, already sent, or gone.
+  const top = text.slice(0, 2500);
+  const onlyThanks = SUCCESS.test(top) && !SUCCESS.test(top.replace(/thank(s| you) for your interest/gi, ""));
+  if (!c.notEnded && onlyThanks) {
+    // "Thank you for your interest" greets people on careers pages too.
+    const sure = steps > 0 && !collectFields(root, !!dialog).some((f) => f.needs) ? await confirmed(c, "applied", "the page thanks the candidate", false) : null;
+    if (sure) return sure;
+    c.notEnded = true;
+  } else if (!onlyThanks && SUCCESS.test(top) && !/(required|please (enter|select|fill))/i.test(text.slice(0, 1500))) {
+    return steps === 0 && c.cfg && c.cfg.id !== "WEB" && portalForHost(location.hostname) ? { outcome: "SKIPPED", reason: "Already applied: the portal shows this job as applied for" } : { outcome: "APPLIED", reason: "The page confirmed the application" };
+  }
+  if (steps === 0 && !dialog && !c.notEnded && ALREADY.test(text.slice(0, 4000))) {
+    const sure = await confirmed(c, "already_applied", "the portal shows this job as applied for", true);
+    if (sure) return sure;
+  }
 
   if (dismissBlockers()) {
     await sleep(700);
@@ -555,9 +715,63 @@ async function oneTick(c: Ctx): Promise<Result> {
   if (coded) return coded;
 
   // The form on the page: every field that needs an answer.
-  const fields = collectFields(root, !!dialog);
+  c.missing = [];
+  const fields = collectFields(root, !!dialog).filter((f) => dialog || onPortal(c) || !inEnquiryForm(f.el));
+
+  // Only ever this job: a form that says it is for another one is left alone, and in a list of jobs only this job's own button is pressed.
+  if (fields.length && !onPortal(c)) {
+    const other = otherJobOnForm(root, !!dialog, c.task.job);
+    if (other) {
+      sawOther(c, other);
+      await note(`this form is for "${other.slice(0, 60)}", not ${c.task.job.title}: nothing is filled in or sent`);
+      return wrongJob(c);
+    }
+  }
+  let onlyOthers = false;
+  if (!dialog && !onPortal(c)) {
+    let list = readListing(root, c.task.job);
+    const ours = pageIsOurs(c.task.job);
+    // Titles that are nearly this job: the AI compares them with the posting, once. None is ever pressed on a guess.
+    if (!list.match && !ours && list.maybes.length && !c.picked) {
+      c.picked = true;
+      await note(`asking several AI models which opening is ${c.task.job.title}: ${list.maybes.slice(0, 4).join(", ")}`);
+      const title = (await send<{ title?: string | null }>({ type: "agent:pick", job: { title: c.task.job.title, company: c.task.job.company, description: c.description }, titles: list.maybes }))?.title;
+      if (title) {
+        await note(`this site calls the job "${title}"`);
+        c.task.job.also = title;
+        list = readListing(root, c.task.job);
+      }
+    }
+    // The page's own form is filled in first, whatever its button says.
+    const ownForm = !!list.match && fields.length > 0 && sendsForm(list.match, fields.map((f) => f.el));
+    if (list.others.length && list.match && !ownForm && !c.listMoved) {
+      // A page that is still starting up ignores the first press.
+      if (c.listPresses < 3) {
+        const label = wordsOn(list.match);
+        if (mightSend(label)) {
+          const checked = await reviewForm(c, label);
+          if (checked) return checked === "sent" ? null : checked;
+          if (!list.match.isConnected) return null;
+        }
+        c.listPresses++;
+        const before = signature();
+        await note(`found ${c.task.job.title} among ${list.others.length + 1} jobs: pressing its own "${label.slice(0, 40)}"`, true);
+        await pressLink(send, list.match);
+        c.listMoved = await waitChange(before, 6_000);
+        return null;
+      }
+      // Pressing it only scrolls to a form further down: that form is the application when it takes a resume or asks for the position.
+      if (!fields.some((f) => f.kind === "file" || asksPosition(f.q.label))) onlyOthers = true;
+    } else if (list.others.length && !list.match && !ours) {
+      sawOther(c, ...list.others);
+      // A list without this job: nothing on it is filled in, the AI looks for another way to the job.
+      onlyOthers = list.others.length > 1 || list.differs;
+    }
+    if (onlyOthers) fields.length = 0;
+  }
   const countryCode = hasCountryCodeSelect(root);
   const direct: Answer[] = [];
+  await readLists(fields.filter((f) => f.needs));
   const ask: Field[] = [];
   for (const f of fields) {
     if (f.kind === "checkbox") {
@@ -571,7 +785,8 @@ async function oneTick(c: Ctx): Promise<Result> {
       direct.push({ id: f.id, value: "resume" });
       continue;
     }
-    const quick = quickAnswer(f, c.task.candidate, countryCode);
+    const position = (f.kind === "select" || f.kind === "combobox") && asksPosition(f.q.label) ? positionOption(f.q.options ?? [], c.task.job) : null;
+    const quick = position ?? quickAnswer(f, c.task.candidate, countryCode);
     if (quick) direct.push({ id: f.id, value: quick });
     else ask.push(f);
   }
@@ -582,14 +797,16 @@ async function oneTick(c: Ctx): Promise<Result> {
     let answers: Answer[] = [...direct];
     if (ask.length) {
       await note(`asking the AI to answer ${ask.length} question${ask.length === 1 ? "" : "s"}`);
-      const r = await send<{ answers?: Answer[]; error?: string }>({ type: "agent:answer", questions: ask.map((f) => f.q), job: { title: c.task.job.title, company: c.task.job.company, description: c.description?.slice(0, 2500), url: location.href } });
-      if (r?.error) await note(`the AI could not answer: ${r.error.slice(0, 120)}`);
-      answers = [...answers, ...(r?.answers ?? [])];
+      answers = [...answers, ...(await askAnswers(c, ask))];
     }
-    // A figure the profile does not hold (current CTC...) is never invented: when the form needs it the job waits for the profile to be completed.
-    const gaps = answers.filter((a) => a.missing).map((a) => fields.find((f) => f.id === a.id)).filter((f): f is Field => !!f);
-    const blocking = gaps.filter((f) => f.q.required || f.q.error || /\*/.test(f.q.label));
-    if (blocking.length) return { outcome: "NEEDS_HUMAN", reason: `The candidate's profile has no value for: ${blocking.map((f) => f.q.label.replace(/\*/g, "").trim().slice(0, 60)).join("; ")}. Add it to the profile and retry.` };
+    // A figure the profile does not hold (current CTC...) is never invented: that field is left empty and the rest of the form goes on.
+    // The job only stops for it when it reaches the button that sends the application (see the forward step), or when nothing else works.
+    for (const a of answers.filter((x) => x.missing)) {
+      const f = fields.find((x) => x.id === a.id);
+      if (!f || !(f.q.required || f.q.error || /\*/.test(f.q.label))) continue;
+      const label = f.q.label.replace(/\*/g, "").trim().slice(0, 60);
+      if (!c.missing.includes(label)) c.missing.push(label);
+    }
     const changed = await applyAnswers(fields, answers.filter((a) => !a.missing), resume);
     if (changed.length) {
       await note(`filled: ${changed.slice(0, 6).join(" · ")}`, true);
@@ -602,22 +819,31 @@ async function oneTick(c: Ctx): Promise<Result> {
   const hasForm = fields.length > 0;
   // A sign-in / sign-up box with an empty password: the AI step handles it (it types the saved or newly created login), not a blind button press.
   const needsLogin = deepAll<HTMLInputElement>('input[type="password"]', root).some((el) => visible(el) && !el.value);
-  const fwd = !needsLogin && c.stuck < 2 && c.rounds <= 6 ? findForward(root, hasForm) : null;
+  const fwd = !onlyOthers && !needsLogin && c.stuck < 2 && c.rounds <= 12 ? findForward(c, root, fields.map((f) => f.el)) : null;
   // No online application, only an address to send the resume to: write the email and send it from the candidate's Gmail.
-  const mailTo = c.mailTo ?? (!fwd && !hasForm ? emailApplyTarget() : null);
+  const mailTo = c.mailTo ?? (!fwd && !hasForm && !onlyOthers ? emailApplyTarget() : null);
   if (mailTo) return emailApply(c, mailTo);
   if (fwd) {
+    // Never sent with a required value the profile lacks: the job stops for the person instead.
+    if (fwd.kind === "submit" && c.missing.length) return unfinished(c, "");
     if (fwd.kind === "submit" || (fwd.kind === "start" && mightSend(fwd.label))) {
       const checked = await reviewForm(c, fwd.label);
       if (checked) return checked === "sent" ? null : checked;
       if (!fwd.el.isConnected || !visible(fwd.el)) return null; // the page changed while the person looked: read it again
+      // The last look before anything is sent: the form may have changed since it was read.
+      const other = hasForm ? otherJobOnForm(root, !!dialog, c.task.job) : null;
+      if (other) {
+        sawOther(c, other);
+        return wrongJob(c);
+      }
     }
     const before = signature();
     c.lastLabel = fwd.label;
     await note(`${fwd.kind === "start" ? "starting the application" : "clicking"}: "${fwd.label}"`, true);
     await pause(700, 1500);
     await clearCaptchaIfAny();
-    press(fwd.el);
+    if (onPortal(c) && fwd.kind === "start" && TO_COMPANY.test(fwd.label)) await send({ type: "agent:sentAway" });
+    await pressLink(send, fwd.el);
     const moved = await waitChange(before, fwd.kind === "start" ? 6_000 : 8_000);
     const alive = (await send<{ active: boolean }>({ type: "agent:tick" }))?.active ?? false;
     if (moved || !alive) {
@@ -630,8 +856,11 @@ async function oneTick(c: Ctx): Promise<Result> {
   }
 
   // No way forward found (or the button does nothing): the AI looks at the page.
-  if (c.aiSteps >= 25) return { outcome: "FAILED", reason: "Could not find the way forward on this page, even with the AI" };
-  if (!fwd && !hasForm && CLOSED.test(text.slice(0, 4000))) return { outcome: "SKIPPED", reason: "The job is closed" };
+  if (c.aiSteps >= 40) return unfinished(c, "Could not find the way forward on this page, even with the AI");
+  if (!fwd && !hasForm && !onlyOthers && !c.notEnded && CLOSED.test(text.slice(0, 4000))) {
+    const sure = await confirmed(c, "not_available", "the page says the job is closed", true);
+    if (sure) return sure;
+  }
   c.aiSteps++;
   // A CAPTCHA is often why there is no way forward: clear it first, then look at the page again.
   if (await clearCaptchaIfAny()) {
@@ -645,15 +874,27 @@ async function oneTick(c: Ctx): Promise<Result> {
     await waitFor(() => clean(document.body?.innerText).length >= 250 || deepAll("a, button, input, select, textarea").filter(visible).length >= 6, 14_000, 500);
     snap = snapshotPage();
   }
-  const hint = c.stuck >= 2 ? `Clicking "${c.lastLabel}" did not change the page.${stillBlocked ? ` Errors on the page: ${visibleErrors(root)}` : ""}` : c.rounds > 6 ? "The same fields keep being rejected; read the errors." : undefined;
+  const hint = [
+    c.advice ? `Advice after a second look: ${c.advice}` : "",
+    onlyOthers && c.listPresses >= 3 ? `Pressing "Apply" on the card of "${c.task.job.title}" did nothing visible.` : "",
+    c.others.length ? `This page has other jobs (${c.others.slice(0, 5).join(", ")}). They are NOT the goal: never apply to them. Find "${c.task.job.title}" itself (search, filters, next page, all openings); if this site does not have it, give up.` : "",
+    c.giveUps > 0 ? `Earlier scans found no way forward (${c.giveUps} time${c.giveUps === 1 ? "" : "s"}). Look for another route: another apply button, a link to the employer's careers site, the job's own listing, or an address to apply to.` : "",
+    c.stuck >= 2 ? `Clicking "${c.lastLabel}" did not change the page.${stillBlocked ? ` Errors on the page: ${visibleErrors(root)}` : ""}` : "",
+    c.rounds > 12 ? "The same fields keep being rejected; read the errors." : "",
+  ].filter(Boolean).join(" ") || undefined;
   await note(`scanning the page with the AI${hint ? ` (${hint.slice(0, 80)})` : ""}`);
   const r = await send<{ step?: { status: string; reason: string; to?: string; actions: Array<Record<string, unknown>> }; error?: string }>({ type: "agent:decide", snapshot: { url: snap.url, title: snap.title, text: snap.text, elements: snap.elements, dialog: snap.dialog }, job: { title: c.task.job.title, company: c.task.job.company }, portal: c.task.portal, history: c.task.history.slice(-12), hint });
   const step = r?.step;
   if (!step) {
-    await note(`the AI could not be reached${r?.error ? `: ${r.error.slice(0, 80)}` : ""}`);
-    await sleep(4000);
+    // The AI being busy is not a step of the job: it is asked again, a little later each time.
+    c.aiSteps--;
+    c.aiDown++;
+    if (c.aiDown >= 8) return unfinished(c, `The AI could not be reached${r?.error ? `: ${r.error.slice(0, 80)}` : ""}`);
+    await note(`the AI could not be reached${r?.error ? `: ${r.error.slice(0, 80)}` : ""}; trying again`);
+    await sleep(Math.min(20_000, 3_000 * c.aiDown));
     return null;
   }
+  c.aiDown = 0;
   await note(`AI: ${step.reason || step.status}`);
   switch (step.status) {
     case "done":
@@ -663,17 +904,20 @@ async function oneTick(c: Ctx): Promise<Result> {
         await sleep(4_000);
         return null;
       }
-      return steps === 0 ? { outcome: "SKIPPED", reason: `Already applied (${step.reason})` } : { outcome: "APPLIED", reason: step.reason };
+      if (steps === 0) return confirmed(c, "already_applied", step.reason, false);
+      return SUCCESS.test(text.slice(0, 3500)) && !onlyThanks ? { outcome: "APPLIED", reason: step.reason } : confirmed(c, "applied", step.reason, false);
     case "already_applied":
-      return { outcome: "SKIPPED", reason: `Already applied: ${step.reason}` };
+      return confirmed(c, "already_applied", step.reason, false);
     case "not_available":
-      return { outcome: "SKIPPED", reason: `The job is not available: ${step.reason}` };
+      return confirmed(c, "not_available", step.reason, false);
     case "email_apply":
       return emailApply(c, step.to ?? "");
     case "give_up": {
       // The AI found no way in, but an address on the page that asks for applications is still a way.
       const found = emailApplyTarget(20);
       if (found) return emailApply(c, found);
+      // The site only has other jobs: going round again would find the same ones.
+      if (c.others.length && c.gaveUpOnce) return wrongJob(c);
       // A first "no way in" is often a page that was still settling: look once more before giving up.
       if (!c.gaveUpOnce) {
         c.gaveUpOnce = true;
@@ -682,8 +926,25 @@ async function oneTick(c: Ctx): Promise<Result> {
         return null;
       }
       // A job that is gone from the employer's site is a skip, not a failure.
-      if (/not found|removed|no longer|not (currently )?(available|listed|open)|closed|expired|filled|does not exist|no (matching )?(jobs|openings|results)/i.test(step.reason)) return { outcome: "SKIPPED", reason: `The job is no longer listed: ${step.reason}` };
-      return { outcome: "FAILED", reason: step.reason || "No way to apply on this page" };
+      if (/not found|removed|no longer|not (currently )?(available|listed|open)|closed|expired|filled|does not exist|no (matching )?(jobs|openings|results)/i.test(step.reason) && !c.notEnded) {
+        const sure = await confirmed(c, "not_available", step.reason, false);
+        if (sure) return sure;
+      }
+      // Before anything is given up: reopen the job's own page once, then have the AI look for another route (up to three scans).
+      c.giveUps++;
+      // Asked of the background, because this page's memory is gone after a reload: one job is reopened once, never in circles.
+      if (c.task.job.url && !c.reopened && location.href !== c.task.job.url && (await send<{ first?: boolean }>({ type: "agent:reopen" }))?.first) {
+        c.reopened = true;
+        await note("no way in from this page; reopening the job's own page to try again");
+        location.assign(c.task.job.url);
+        return null;
+      }
+      if (c.giveUps < 3) {
+        await note(`no way in yet (${c.giveUps} of 3 scans); trying another route`);
+        await sleep(3_000);
+        return null;
+      }
+      return unfinished(c, step.reason || "No way to apply on this page");
     }
     case "needs_human": {
       if (/captcha|robot|human|verify/i.test(step.reason) && (await clearCaptchaIfAny())) return null;
@@ -700,9 +961,38 @@ async function oneTick(c: Ctx): Promise<Result> {
   return ended;
 }
 
+/**
+ * The AI answers the questions on the page from the candidate's record. A call that fails (a busy provider, a timeout) is tried again
+ * before the page goes on without those answers; the questions still empty are asked again on the next pass.
+ */
+async function askAnswers(c: Ctx, ask: Field[]): Promise<Answer[]> {
+  const job = { title: c.task.job.title, company: c.task.job.company, description: c.description?.slice(0, 2500), url: location.href };
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const r = await send<{ answers?: Answer[]; error?: string }>({ type: "agent:answer", questions: ask.map((f) => f.q), job });
+    if (r?.answers?.length) {
+      // What was answered, from the data, in the run's log: so the person can see the answers the AI gave.
+      const shown = r.answers
+        .filter((a) => !a.missing)
+        .slice(0, 8)
+        .map((a) => {
+          const f = ask.find((x) => x.id === a.id);
+          const value = a.value ?? (a.checked !== undefined ? (a.checked ? "yes" : "no") : "");
+          return f && value ? `${f.q.label.replace(/\*/g, "").trim().slice(0, 40)} → ${value.slice(0, 40)}` : "";
+        })
+        .filter(Boolean);
+      const missing = r.answers.filter((a) => a.missing).length;
+      if (shown.length) await note(`answered from the record: ${shown.join(" · ")}${missing ? ` (${missing} not in the profile, left empty)` : ""}`);
+      return r.answers;
+    }
+    await note(`the AI did not answer${r?.error ? `: ${r.error.slice(0, 120)}` : ""}${attempt < 3 ? "; trying again" : ""}`);
+    if (attempt < 3) await sleep(3_000 * attempt);
+  }
+  return [];
+}
+
 export async function runJob(task: JobTask) {
   const cfg = portalById(task.portal);
-  const c: Ctx = { task, cfg, stuck: 0, aiSteps: 0, rounds: 0, lastLabel: "" };
+  const c: Ctx = { task, cfg, stuck: 0, aiSteps: 0, rounds: 0, lastLabel: "", missing: [], giveUps: 0, reopened: false, aiDown: 0, others: [], refused: 0, listPresses: 0, listMoved: false, picked: false, disputes: 0, notEnded: false };
   const wait = task.notBefore - Date.now();
   if (wait > 1500) {
     await note(`next application in about ${Math.round(wait / 1000)}s: ${task.job.title}`);
@@ -715,10 +1005,12 @@ export async function runJob(task: JobTask) {
   };
   await sleep(2500); // let the page draw
   let resumed = false;
-  for (let tick = 0; tick < 60; tick++) {
+  for (let tick = 0; tick < 120; tick++) {
     const st = await send<{ active: boolean; over: boolean; stop: boolean }>({ type: "agent:tick" });
     if (!st) return; // the run is gone
     if (!st.active) {
+      // Another tab is at work: the wait does not use up this page's turns.
+      tick--;
       await sleep(1500);
       continue;
     }
@@ -738,5 +1030,6 @@ export async function runJob(task: JobTask) {
     if (result) return finish(result.outcome, result.reason);
     await pause(500, 1100);
   }
-  return finish("FAILED", "Gave up: this page kept going without finishing");
+  const end = unfinished(c, "Gave up: this page kept going without finishing");
+  return finish(end.outcome, end.reason);
 }

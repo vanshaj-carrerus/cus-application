@@ -98,7 +98,7 @@ export async function parseResumeText(resumeText: string): Promise<ParsedResumeP
   const prompt = `Extract a structured candidate profile from this resume text. Only extract information that is explicitly present — do not invent, guess, or embellish anything. Leave fields empty/omitted if not present.
 
 Resume text:
-${resumeText.slice(0, 10000)}`;
+${resumeText.slice(0, 30000)}`;
 
   return AiApiAdapter.structuredOutput<ParsedResumeProfile>(prompt, {
     schema: PARSE_SCHEMA,

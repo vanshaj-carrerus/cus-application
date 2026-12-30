@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useState, useCallback } from "react";
-import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { confirmAction, toast } from "@/components/ui/feedback";
+import { EmptyState, Page, PageHeader, Row, RowList } from "@/components/ui/page";
+import { ScoreRing } from "@/components/ui/score-ring";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Trash2 } from "lucide-react";
+import { FileStack, FileText, Trash2 } from "lucide-react";
 
 interface ResumeRow {
   _id: string;
@@ -36,15 +38,16 @@ export default function ResumesPage() {
   }, [load]);
 
   async function handleDelete(resumeId: string) {
-    if (!confirm("Delete this resume version? This cannot be undone.")) return;
+    if (!(await confirmAction({ title: "Delete this resume version?", text: "This cannot be undone.", action: "Delete resume", destructive: true }))) return;
     setDeletingId(resumeId);
     try {
       const res = await fetch(`/api/resumes/${resumeId}`, { method: "DELETE" });
       if (res.ok) {
         setResumes((list) => list.filter((r) => r._id !== resumeId));
+        toast.success("Resume deleted.");
       } else {
         const data = await res.json().catch(() => ({}));
-        alert(data.error ?? "Failed to delete resume");
+        toast.error(data.error ?? "The resume couldn't be deleted.");
       }
     } finally {
       setDeletingId(null);
@@ -52,46 +55,40 @@ export default function ResumesPage() {
   }
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-4">
-      <h1 className="text-xl font-semibold text-slate-900">Resumes</h1>
+    <Page width="medium">
+      <PageHeader title="Resumes" description="Every version on file, including the ones tailored to a job." />
 
       {loading ? (
-        <Skeleton className="h-64 w-full" />
+        <Skeleton className="h-96 w-full" />
       ) : resumes.length === 0 ? (
-        <Card>
-          <CardContent className="p-8 text-center text-sm text-slate-500">
-            No resume versions yet. Tailor a resume from a candidate&apos;s AI Copilot conversation or the resume-tailor API.
-          </CardContent>
-        </Card>
+        <EmptyState icon={FileStack} title="No resume versions yet">
+          Find jobs for a candidate and each one gets its own tailored resume, listed here.
+        </EmptyState>
       ) : (
-        <div className="grid gap-2">
+        <RowList>
           {resumes.map((r) => (
-            <Card key={r._id}>
-              <CardContent className="flex items-center justify-between p-3">
-                <div>
-                  <div className="text-sm font-medium text-slate-900">{r.label}</div>
-                  <div className="text-xs text-slate-500">
-                    {r.candidateId?.name} {r.jobId && `→ ${r.jobId.title} @ ${r.jobId.company}`}
-                  </div>
+            <Row key={r._id}>
+              {r.aiQuality?.score != null ? (
+                <ScoreRing score={r.aiQuality.score} size={40} label="resume quality" />
+              ) : (
+                <span className="grid size-10 shrink-0 place-items-center rounded-full bg-slate-100 text-slate-400">
+                  <FileText className="size-4" />
+                </span>
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-medium text-slate-900">{r.label}</div>
+                <div className="truncate text-sm text-slate-500">
+                  {[r.candidateId?.name, r.jobId && `for ${r.jobId.title} at ${r.jobId.company}`].filter(Boolean).join(", ")}
                 </div>
-                <div className="flex items-center gap-2">
-                  {r.isTailored && <Badge variant="info">Tailored</Badge>}
-                  {r.aiQuality?.score != null && <Badge variant="secondary">Quality {r.aiQuality.score}</Badge>}
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="h-7 w-7 text-slate-400 hover:text-red-600"
-                    disabled={deletingId === r._id}
-                    onClick={() => handleDelete(r._id)}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
+              </div>
+              {r.isTailored && <Badge variant="info">Tailored</Badge>}
+              <Button variant="ghost" size="icon" className="size-8 text-slate-400 hover:bg-red-50 hover:text-red-600" disabled={deletingId === r._id} onClick={() => handleDelete(r._id)} aria-label={`Delete ${r.label}`} title="Delete">
+                <Trash2 />
+              </Button>
+            </Row>
           ))}
-        </div>
+        </RowList>
       )}
-    </div>
+    </Page>
   );
 }

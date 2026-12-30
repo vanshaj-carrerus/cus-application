@@ -18,9 +18,9 @@ export default async function UsersAndRolesPage() {
     return (
       <div className="mx-auto mt-16 flex max-w-md flex-col items-center gap-3 text-center">
         <ShieldOff className="h-8 w-8 text-slate-400" />
-        <h1 className="text-lg font-semibold text-slate-900">You can&apos;t manage users</h1>
+        <h1 className="text-xl font-semibold text-slate-900">You can&apos;t manage users</h1>
         <p className="text-sm text-slate-500">Your role doesn&apos;t include the Manage users permission. Ask a super admin if you need it.</p>
-        <Link href="/dashboard" className="text-sm font-medium text-slate-900 underline underline-offset-4">
+        <Link href="/dashboard" className="text-sm font-medium text-brand-600 underline underline-offset-4">
           Back to the dashboard
         </Link>
       </div>

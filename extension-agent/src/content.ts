@@ -26,10 +26,17 @@ startGmailSender();
 
 (async () => {
   if (window !== window.top) return;
+  // The background may start the agent on a page where it seems missing: never twice on the same page.
+  const w = window as Window & { __cusAgent?: boolean };
+  if (w.__cusAgent) return;
+  w.__cusAgent = true;
   if (location.hostname === "mail.google.com") return; // the inbox tab is only read, never driven
   const task = await send<{ kind: "search" | "job"; view?: View } & Record<string, unknown>>({ type: "agent:task" });
   if (!task?.kind) return;
   showView(task.view);
   if (task.kind === "search") await runSearch(task as unknown as SearchTask);
-  else if (task.kind === "job") await runJob(task as unknown as JobTask);
+  else if (task.kind === "job") {
+    const alive = setInterval(() => void send({ type: "agent:alive" }), 10_000);
+    await runJob(task as unknown as JobTask).finally(() => clearInterval(alive));
+  }
 })();

@@ -1,6 +1,5 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import { format, formatDistanceToNowStrict } from "date-fns";
 import type { Role } from "@/lib/models/enums";
 import { roleLabel } from "@/lib/auth/roles";
@@ -42,19 +41,11 @@ export async function api<T>(url: string, opts: { method?: string; json?: unknow
   return data as T;
 }
 
-/** `value`, but only after it has stopped changing for `ms`. */
-export function useDebounced<T>(value: T, ms = 300): T {
-  const [debounced, setDebounced] = useState(value);
-  useEffect(() => {
-    const t = setTimeout(() => setDebounced(value), ms);
-    return () => clearTimeout(t);
-  }, [value, ms]);
-  return debounced;
-}
+export { useDebounced } from "@/components/ui/use-debounced";
 
 const ROLE_STYLES: Record<Role, string> = {
-  SUPER_ADMIN: "bg-slate-900 text-white border-transparent",
-  ADMIN: "bg-blue-50 text-blue-700 border-blue-200",
+  SUPER_ADMIN: "bg-brand-700 text-white border-transparent",
+  ADMIN: "bg-brand-50 text-brand-700 border-brand-200",
   RECRUITER: "bg-emerald-50 text-emerald-700 border-emerald-200",
   HIRING_MANAGER: "bg-violet-50 text-violet-700 border-violet-200",
   CANDIDATE: "bg-slate-100 text-slate-700 border-slate-200",
@@ -68,26 +59,7 @@ export function RoleBadge({ role, className }: { role: Role; className?: string 
   );
 }
 
-export function Initials({ name, muted }: { name: string; muted?: boolean }) {
-  const initials =
-    name
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((w) => w[0]?.toUpperCase())
-      .join("") || "?";
-  return (
-    <div
-      className={cn(
-        "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
-        muted ? "bg-slate-100 text-slate-400" : "bg-slate-200 text-slate-700"
-      )}
-      aria-hidden
-    >
-      {initials}
-    </div>
-  );
-}
+export { Avatar as Initials } from "@/components/ui/avatar";
 
 /** "3 hours ago", with the exact time on hover. */
 export function When({ at, empty = "Never", prefix }: { at: string | null | undefined; empty?: string; prefix?: string }) {

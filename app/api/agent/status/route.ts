@@ -5,6 +5,7 @@ import { canAccessCandidate } from "@/lib/auth/scope";
 import { AgentRun } from "@/lib/models/AgentRun";
 import { Application } from "@/lib/models/Application";
 import { Job } from "@/lib/models/Job";
+import { saveRunSummary } from "@/lib/agent/runSummary";
 
 export const runtime = "nodejs";
 
@@ -30,12 +31,18 @@ export const GET = withAuth(async (req, { user }) => {
   });
 }, "assist:use");
 
-/** Stop button. */
+/** Stop button; "summarize" writes the AI summary of the latest run again (a run that was closed without finishing has none). */
 export const POST = withAuth(async (req, { user }) => {
   await connectDB();
   const body = (await req.json().catch(() => null)) as { candidateId?: string; action?: string } | null;
   const candidateId = candidateOf(req, user, body?.candidateId);
-  if (!candidateId || !(await canAccessCandidate(user, candidateId)) || body?.action !== "stop") return NextResponse.json({ error: "Bad request" }, { status: 400 });
+  if (!candidateId || !(await canAccessCandidate(user, candidateId))) return NextResponse.json({ error: "Bad request" }, { status: 400 });
+  if (body?.action === "summarize") {
+    const latest = await AgentRun.findOne({ candidateId }).sort({ startedAt: -1 }).select("_id").lean();
+    const summary = latest ? await saveRunSummary(String(latest._id), candidateId) : null;
+    return summary ? NextResponse.json({ summary }) : NextResponse.json({ error: "There is no run to summarize yet." }, { status: 404 });
+  }
+  if (body?.action !== "stop") return NextResponse.json({ error: "Bad request" }, { status: 400 });
   await AgentRun.updateMany({ candidateId, state: { $in: ["RUNNING", "PAUSED"] } }, { $set: { stopRequested: true, message: "Stopping after the current job…" } });
   return NextResponse.json({ ok: true });
 }, "assist:use");

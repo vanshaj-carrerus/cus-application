@@ -1,8 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { UserSearch } from "lucide-react";
+import { NativeSelect } from "@/components/ui/native-select";
 import { PortalsPanel } from "@/components/shared/portals-panel";
 import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState, Page, PageHeader } from "@/components/ui/page";
 
 interface CandidateRow {
   _id: string;
@@ -23,17 +26,15 @@ export default function PortalsPage() {
   }, []);
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-4">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900">Portals</h1>
-        <p className="text-sm text-slate-500">Connect a candidate&rsquo;s job-portal accounts (LinkedIn, Indeed, Naukri and more).</p>
-      </div>
+    <Page>
+      <PageHeader title="Portals" description={<>Connect a candidate&rsquo;s job-portal accounts (LinkedIn, Indeed, Naukri and more).</>} />
 
       {loading ? (
         <Skeleton className="h-9 w-72" />
       ) : (
-        <select
-          className="h-9 w-full max-w-sm rounded-md border border-slate-200 bg-white px-3 text-sm shadow-sm"
+        <NativeSelect
+          aria-label="Candidate"
+          className="h-10 w-full max-w-sm"
           value={candidateId}
           onChange={(e) => setCandidateId(e.target.value)}
         >
@@ -44,10 +45,10 @@ export default function PortalsPage() {
               {c.email ? ` — ${c.email}` : ""}
             </option>
           ))}
-        </select>
+        </NativeSelect>
       )}
 
-      {candidateId ? <PortalsPanel key={candidateId} candidateId={candidateId} /> : !loading && <p className="text-sm text-slate-500">Pick a candidate to manage their portals.</p>}
-    </div>
+      {candidateId ? <PortalsPanel key={candidateId} candidateId={candidateId} /> : !loading && <EmptyState icon={UserSearch} title="Pick a candidate to manage their portals" />}
+    </Page>
   );
 }

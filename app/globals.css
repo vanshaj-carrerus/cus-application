@@ -1,18 +1,180 @@
 @import "tailwindcss";
 
-:root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
+/*
+ * Design tokens.
+ * - slate: every neutral in the app. Retuned from Tailwind's default to a cool, slightly green-blue grey, so the whole UI
+ *   shares one temperature. 400 and up are dark enough to read as text on white.
+ * - brand: the one accent (petrol). Used for primary actions, focus, the current page and scores; never for status.
+ * - spark: the small warm counterpoint in the logo and highlights. Decorative only.
+ */
+@theme {
+  --color-slate-50: #f5f8f8;
+  --color-slate-100: #ecf1f2;
+  --color-slate-200: #dde5e7;
+  --color-slate-300: #c2ced2;
+  --color-slate-400: #66777f;
+  --color-slate-500: #51626a;
+  --color-slate-600: #3f4f57;
+  --color-slate-700: #2d3c44;
+  --color-slate-800: #1c2a31;
+  --color-slate-900: #0d1b22;
+
+  --color-brand-50: #eaf5f8;
+  --color-brand-100: #d2e9f0;
+  --color-brand-200: #a9d4e1;
+  --color-brand-300: #70b6ca;
+  --color-brand-400: #3594af;
+  --color-brand-500: #127795;
+  --color-brand-600: #0a627c;
+  --color-brand-700: #0a4f65;
+  --color-brand-800: #0d4152;
+  --color-brand-900: #0e3543;
+
+  --color-spark-200: #ffdcb0;
+  --color-spark-400: #f5a852;
+
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
+
+  --shadow-sm: 0 1px 2px rgb(13 27 34 / 0.05);
+  --shadow-md: 0 2px 4px rgb(13 27 34 / 0.04), 0 8px 20px -6px rgb(13 27 34 / 0.1);
+  --shadow-lg: 0 4px 8px rgb(13 27 34 / 0.04), 0 16px 36px -10px rgb(13 27 34 / 0.18);
+  --shadow-xl: 0 8px 16px rgb(13 27 34 / 0.05), 0 32px 64px -16px rgb(13 27 34 / 0.28);
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --animate-rise: rise 420ms var(--ease-out) backwards;
+  --animate-fade: fade 200ms ease-out backwards;
+  --animate-pop: pop 180ms var(--ease-out);
+  --animate-pop-out: pop-out 120ms ease-in forwards;
+  --animate-fade-out: fade-out 140ms ease-in forwards;
+  --animate-slide-in: slide-in 280ms var(--ease-out);
+  --animate-slide-out: slide-out 180ms ease-in forwards;
+  --animate-toast: toast 320ms var(--ease-out);
+
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(8px); }
+  }
+  @keyframes fade {
+    from { opacity: 0; }
+  }
+  @keyframes fade-out {
+    to { opacity: 0; }
+  }
+  @keyframes pop {
+    from { opacity: 0; transform: scale(0.97) translateY(4px); }
+  }
+  @keyframes pop-out {
+    to { opacity: 0; transform: scale(0.98); }
+  }
+  @keyframes slide-in {
+    from { transform: translateX(-100%); }
+  }
+  @keyframes slide-out {
+    to { transform: translateX(-100%); }
+  }
+  @keyframes toast {
+    from { opacity: 0; transform: translateY(16px) scale(0.98); }
+  }
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
+  --font-display: var(--font-bricolage), var(--font-geist-sans);
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
+@layer base {
+  html {
+    scrollbar-color: var(--color-slate-300) transparent;
+  }
+  ::selection {
+    background: var(--color-brand-100);
+    color: var(--color-brand-900);
+  }
+  h1, h2 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+  button:not(:disabled), [role="button"]:not([aria-disabled="true"]), select:not(:disabled), label:has(input[type="checkbox"]:not(:disabled)) {
+    cursor: pointer;
+  }
+  a:focus-visible, button:focus-visible, summary:focus-visible {
+    outline: 2px solid var(--color-brand-500);
+    outline-offset: 2px;
+    border-radius: var(--radius-md);
+  }
+}
+
+/* Form fields look and focus the same everywhere, including the plain <input>/<select>/<textarea> in older panels.
+   Unlayered on purpose: it has to win over the utility classes on those elements. */
+input[type="checkbox"], input[type="radio"] {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  accent-color: var(--color-brand-600);
+}
+select {
+  appearance: none;
+  background-color: white;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2366777f' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.5rem center;
+  background-size: 1rem;
+  padding-right: 1.9rem;
+}
+input:not([type="checkbox"], [type="radio"], [data-bare]), select, textarea {
+  transition: border-color 150ms, box-shadow 150ms;
+}
+input:not([type="checkbox"], [type="radio"], [data-bare]):focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: none;
+  border-color: var(--color-brand-500);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--color-brand-500) 18%, transparent);
+}
+input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible {
+  outline: 2px solid var(--color-brand-500);
+  outline-offset: 2px;
+}
+
+/* Children arrive one after another. Capped, so a long list never keeps people waiting. */
+@utility stagger {
+  & > * {
+    animation: var(--animate-rise);
+  }
+  & > :nth-child(2) { animation-delay: 35ms; }
+  & > :nth-child(3) { animation-delay: 70ms; }
+  & > :nth-child(4) { animation-delay: 105ms; }
+  & > :nth-child(5) { animation-delay: 140ms; }
+  & > :nth-child(6) { animation-delay: 175ms; }
+  & > :nth-child(n + 7) { animation-delay: 210ms; }
+}
+
+/* A sheen that passes over loading placeholders. */
+@utility shimmer {
+  background: linear-gradient(100deg, var(--color-slate-100) 35%, var(--color-slate-50) 50%, var(--color-slate-100) 65%) 0 0 / 250% 100%;
+  animation: shimmer 1.6s linear infinite;
+}
+@keyframes shimmer {
+  from { background-position: 125% 0; }
+  to { background-position: -125% 0; }
+}
+
+/* ScoreRing draws itself from empty to its score; Meter grows from the left. */
+@keyframes ring {
+  from { stroke-dashoffset: 100; }
+}
+@keyframes grow {
+  from { transform: scaleX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

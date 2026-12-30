@@ -20,7 +20,7 @@ export interface FitVerdict {
 }
 
 /** The auto-apply agent's bar: it already shortlisted the job, so only a plainly wrong one is turned away here. */
-export const AGENT_MIN_FIT_SCORE = 50;
+export const AGENT_MIN_FIT_SCORE = 40;
 
 export async function assessFit(candidate: ICandidate, resumeText: string, job: JobInfo & { location?: string }, options: { minScore?: number } = {}): Promise<FitVerdict> {
   const minScore = options.minScore ?? MIN_FIT_SCORE;
@@ -45,7 +45,7 @@ ${JSON.stringify({ title: job.title, company: job.company, place: job.location }
 ${description ? `DESCRIPTION AND REQUIREMENTS\n${description.slice(0, 7000)}` : "(no description was readable)"}
 
 CANDIDATE RESUME
-${resumeText.slice(0, 7000) || "(no resume text on file)"}
+${resumeText.slice(0, 14000) || "(no resume text on file)"}
 
 CANDIDATE PLACE
 ${JSON.stringify({ preferredLocations: candidate.preferredLocations, livesIn: [candidate.address?.city, candidate.address?.state, candidate.address?.country].filter(Boolean).join(", ") || candidate.location, remotePreference: candidate.remotePreference ?? "ANY", willingToRelocate: candidate.willingToRelocate })}

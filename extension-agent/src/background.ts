@@ -1,3 +1,4 @@
+import { catchBlockedTabs } from "./open";
 import { MAX_PAGES, STEP_BUDGET, JOB_BUDGET_MS, type BoardRow, type JobCard, type Outcome, type View } from "./shared";
 import { portalById, type SearchSpec } from "./portals";
 
@@ -68,7 +69,7 @@ interface Lane {
   /** Jobs that reached an application (sent, failed or turned down in review), not the ones skipped on sight. */
   tried?: number;
   lastOutcome?: string;
-  job: { steps: number; startedAt: number; notBefore: number; history: string[]; pausedAt?: number; review?: Review };
+  job: { steps: number; startedAt: number; notBefore: number; history: string[]; pausedAt?: number; reopened?: boolean; /** Presses of "apply on the company's site", and the tabs that came of them. */ sentAway?: number; opened?: number; lastOpen?: { url: string; at: number }; /** The last sign of life of each tab, and what was done for a silent one. */ seen?: Record<number, number>; revived?: number[]; restarted?: boolean; lastNote?: string; review?: Review };
   activeTabId: number;
   extTabs: number[];
   paceUntil?: number;
@@ -117,11 +118,13 @@ function mutateShared<T>(fn: (s: Shared) => T): Promise<T | undefined> {
   return next;
 }
 
-async function api<T = unknown>(config: Config, path: string, body?: unknown): Promise<T> {
+async function api<T = unknown>(config: Config, path: string, body?: unknown, timeoutMs = 120_000): Promise<T> {
   const res = await fetch(`${config.server}${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: { Authorization: `Bearer ${config.token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body),
+    // A server that never answers must not hold up a job for good.
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error((data as { error?: string }).error ?? `Server said ${res.status}`);
@@ -224,6 +227,35 @@ async function openJob(config: Config, lane: Lane): Promise<void> {
   await saveLane(lane);
   await logLine(config, lane, `opening ${job.title}${job.company ? ` at ${job.company}` : ""}`);
   await chrome.tabs.update(lane.tabId, { url: cfg.jobUrl(job.id, job.url, (await loadShared())?.profile.market) });
+}
+
+/** A tab opened for the job becomes the one that works. */
+function addTab(lane: Lane, id: number) {
+  if (!lane.extTabs.includes(id)) {
+    lane.extTabs.push(id);
+    lane.job.opened = (lane.job.opened ?? 0) + 1;
+  }
+  lane.activeTabId = id;
+  lane.lastAlive = Date.now();
+  lane.job.seen = { ...lane.job.seen, [id]: Date.now() };
+}
+
+/** The working tab has gone silent (a page the agent never started on, an error page): the agent is started on it, and if that does not help the tab is closed. */
+async function reviveActiveTab(config: Config, lane: Lane) {
+  const id = lane.activeTabId;
+  if (lane.stage !== "job" || id === lane.tabId) return;
+  const silent = Date.now() - (lane.job.seen?.[id] ?? 0);
+  if (silent > 100_000) {
+    await logLine(config, lane, "the company's page never answered; closing it and trying again");
+    lane.extTabs = lane.extTabs.filter((t) => t !== id);
+    lane.activeTabId = lane.extTabs.at(-1) ?? lane.tabId;
+    lane.lastAlive = Date.now();
+    await saveLane(lane);
+    await chrome.tabs.remove(id).catch(() => undefined);
+  } else if (silent > 30_000 && !lane.job.revived?.includes(id)) {
+    lane.job.revived = [...(lane.job.revived ?? []), id];
+    await chrome.scripting.executeScript({ target: { tabId: id }, files: ["content.js"] }).catch(() => undefined);
+  }
 }
 
 async function endLane(config: Config, lane: Lane, message: string) {
@@ -495,12 +527,18 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     return { ok: false, error: last.includes("not the candidate") ? `${last}. Sign in to the candidate's Gmail in this browser.` : last };
   }
 
+  // Tabs the page opens are caught before the browser's pop-up blocker drops them.
+  if (type === "agent:arm") {
+    await chrome.scripting.executeScript({ target: { tabId }, world: "MAIN", func: catchBlockedTabs }).catch(() => undefined);
+    return { ok: true };
+  }
+
   // A CAPTCHA to solve (the server holds the 2Captcha key), and the page's own "it was solved" callback, which only runs in the page's world.
   if (type === "agent:captcha") {
     const shared = await loadShared();
     if (!shared) return null;
     try {
-      return await api(config, "/api/agent/captcha", { candidateId: shared.candidateId, kind: message.kind, sitekey: message.sitekey, pageUrl: message.pageUrl, action: message.action, invisible: message.invisible, enterprise: message.enterprise });
+      return await api(config, "/api/agent/captcha", { candidateId: shared.candidateId, kind: message.kind, sitekey: message.sitekey, pageUrl: message.pageUrl, action: message.action, invisible: message.invisible, enterprise: message.enterprise }, 240_000);
     } catch (err) {
       return { error: err instanceof Error ? err.message : "failed" };
     }
@@ -550,12 +588,14 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
   }
 
   // The AI and the candidate's data: no bookkeeping, so lanes never wait on each other here.
-  if (type === "agent:answer" || type === "agent:decide" || type === "agent:fit" || type === "agent:extract" || type === "agent:resume") {
+  if (type === "agent:answer" || type === "agent:decide" || type === "agent:verdict" || type === "agent:pick" || type === "agent:fit" || type === "agent:extract" || type === "agent:resume") {
     const shared = await loadShared();
     if (!shared) return null;
     try {
       if (type === "agent:answer") return await api(config, "/api/agent/answer", { candidateId: shared.candidateId, questions: message.questions, job: message.job });
       if (type === "agent:decide") return await api(config, "/api/agent/decide", { candidateId: shared.candidateId, mode: "step", snapshot: message.snapshot, job: message.job, portal: message.portal, history: message.history, hint: message.hint });
+      if (type === "agent:verdict") return await api(config, "/api/agent/decide", { candidateId: shared.candidateId, mode: "verdict", snapshot: message.snapshot, claim: message.claim, reason: message.reason, job: message.job, history: message.history });
+      if (type === "agent:pick") return await api(config, "/api/agent/decide", { candidateId: shared.candidateId, mode: "pick", job: message.job, titles: message.titles });
       if (type === "agent:fit") return await api(config, "/api/agent/decide", { candidateId: shared.candidateId, mode: "fit", job: message.job });
       if (type === "agent:extract") return await api(config, "/api/agent/decide", { candidateId: shared.candidateId, mode: "extract", links: message.links });
       return await api(config, `/api/agent/resume?candidateId=${encodeURIComponent(shared.candidateId)}`);
@@ -568,7 +608,13 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
     const lane = await loadLane(lane0.portal);
     const shared = await loadShared();
     if (!lane || !shared || lane.stage === "ended") return null;
-    lane.lastAlive = Date.now();
+    lane.job.seen = { ...lane.job.seen, [tabId]: Date.now() };
+    if (type === "agent:alive") {
+      await saveLane(lane);
+      return null;
+    }
+    // Only the tab whose turn it is counts as progress: a waiting tab must not hide that the working one is stuck.
+    if (tabId === lane.activeTabId) lane.lastAlive = Date.now();
 
     switch (type) {
       case "agent:task": {
@@ -581,6 +627,7 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
 
       case "agent:note": {
         const text = String(message.text ?? "");
+        lane.job.lastNote = text.slice(0, 120);
         if (message.step) {
           lane.job.steps += 1;
           lane.job.history = [...lane.job.history, text.slice(0, 100)].slice(-30);
@@ -589,14 +636,41 @@ async function handle(message: Record<string, unknown>, sender: chrome.runtime.M
         return { view: await logLine(config, lane, text) };
       }
 
+      case "agent:sentAway":
+        lane.job.sentAway = (lane.job.sentAway ?? 0) + 1;
+        await saveLane(lane);
+        return { ok: true };
+
+      // The page wanted to open a tab: the extension opens it, and it takes over from the page that asked.
+      case "agent:open": {
+        const url = String(message.url ?? "");
+        const last = lane.job.lastOpen;
+        if (lane.stage !== "job" || tabId !== lane.activeTabId || !/^https?:/i.test(url) || (last?.url === url && Date.now() - last.at < 5_000)) return { ok: false };
+        const tab = await chrome.tabs.create({ url, active: true, openerTabId: tabId, windowId: sender.tab?.windowId }).catch(() => undefined);
+        if (tab?.id === undefined) return { ok: false };
+        lane.job.lastOpen = { url, at: Date.now() };
+        addTab(lane, tab.id);
+        await saveLane(lane);
+        return { ok: true };
+      }
+
+      // The job's own page is opened again at most once per job, whichever tab or page asks.
+      case "agent:reopen": {
+        const first = !lane.job.reopened;
+        lane.job.reopened = true;
+        await saveLane(lane);
+        return { first };
+      }
+
       case "agent:steps":
         return { steps: lane.job.steps };
 
       case "agent:tick": {
+        if (tabId !== lane.activeTabId) await reviveActiveTab(config, lane);
         await saveLane(lane);
         const fresh = await loadShared();
         const over = lane.job.steps >= STEP_BUDGET || (lane.job.startedAt > 0 && Date.now() - lane.job.startedAt > JOB_BUDGET_MS);
-        return { active: tabId === lane.activeTabId, over, stop: !!fresh?.stopRequested };
+        return { active: tabId === lane.activeTabId, over, stop: !!fresh?.stopRequested, sentAway: lane.job.sentAway ?? 0, opened: lane.job.opened ?? 0 };
       }
 
       case "agent:state": {
@@ -666,8 +740,7 @@ chrome.tabs.onCreated.addListener(async (tab) => {
   await lockedLane(lane0.portal, async () => {
     const lane = await loadLane(lane0.portal);
     if (!lane || lane.stage !== "job" || tab.id === undefined) return;
-    lane.extTabs.push(tab.id);
-    lane.activeTabId = tab.id;
+    addTab(lane, tab.id);
     await saveLane(lane);
   });
 });
@@ -700,9 +773,18 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
       const lane = await loadLane(l.portal);
       const s = await loadShared();
       if (!lane || !s || lane.stage === "ended") return;
+      await reviveActiveTab(config, lane);
+      await saveLane(lane);
       if (s.pausedLanes.includes(lane.portal) && Date.now() - lane.lastAlive < 12 * 60_000) return;
       if (Date.now() < (lane.paceUntil ?? 0) || Date.now() - lane.lastAlive < 5 * 60_000) return;
-      if (lane.stage === "job") await jobDone(config, lane, "FAILED", "Stalled: no progress for 5 minutes", undefined, undefined);
+      if (lane.stage === "job" && !lane.job.restarted) {
+        // The page is loaded afresh once before the job is given up.
+        lane.job.restarted = true;
+        lane.lastAlive = Date.now();
+        await saveLane(lane);
+        await logLine(config, lane, "no progress for 5 minutes; loading the page again");
+        await chrome.tabs.reload(lane.activeTabId).catch(() => undefined);
+      } else if (lane.stage === "job") await jobDone(config, lane, "FAILED", `Stalled twice, last at: ${lane.job.lastNote ?? "opening the page"}`, undefined, undefined);
       else {
         await logLine(config, lane, "the search page did not respond; moving on");
         if (await advanceSearch(config, lane)) await openSearch(config, lane);

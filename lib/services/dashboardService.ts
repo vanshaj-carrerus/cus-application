@@ -10,6 +10,9 @@ export interface DashboardPriority {
   id: string;
   level: "HIGH" | "MEDIUM" | "LOW";
   title: string;
+  /** The candidate, and how well they match the job (0-100). */
+  name: string;
+  score: number;
   detail: string;
   why: string;
   action: string;
@@ -63,6 +66,8 @@ export async function getCommandCenter(user: ScopeUser) {
       id: String(m._id),
       level: m.overallScore >= 92 ? "HIGH" : "MEDIUM",
       title: `${candidate?.name ?? "Candidate"} — ${m.overallScore}% match`,
+      name: candidate?.name ?? "Candidate",
+      score: m.overallScore,
       detail: `${job?.title ?? "Job"} at ${job?.company ?? ""}`,
       why: m.explanation,
       action: m.recommendation === "STRONGLY_RECOMMEND" ? "Recommend shortlist" : "Review match",

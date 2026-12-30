@@ -1,6 +1,7 @@
 import type { ICandidate } from "@/lib/models/Candidate";
 import { runJsonPrompt } from "@/lib/adapters/multiProviderAdapter";
 import { getDossier, type Dossier } from "@/lib/automation/dossier";
+import { totalYearsOf } from "@/lib/automation/experienceYears";
 import type { FormQuestion, JobInfo, ModelAnswer } from "@/lib/automation/formEngine";
 
 /**
@@ -25,7 +26,8 @@ export function buildFacts(candidate: ICandidate, dossier: Dossier | null) {
     address: hasAddress ? { line1: text(a?.line1), line2: text(a?.line2), city: text(a?.city), state: text(a?.state), postalCode: text(a?.postalCode), country: text(a?.country) } : undefined,
     currentOrLastEmployer: current?.company,
     currentOrLastTitle: current?.title,
-    totalYearsOfExperience: candidate.yearsOfExperience ?? candidate.aiProfile?.yearsOfExperience,
+    // Worked out from the dated roles when they can be read; the figure on the record (or the AI's guess) only when they cannot.
+    totalYearsOfExperience: totalYearsOf(candidate) ?? candidate.aiProfile?.yearsOfExperience,
     careerLevel: candidate.careerLevel,
     education: education ? { institution: education.institution, degree: education.degree, field: education.field } : undefined,
     skills: [...new Set([...(candidate.technicalSkills ?? []), ...(candidate.skills ?? [])])].slice(0, 40),
@@ -49,7 +51,8 @@ export function buildFacts(candidate: ICandidate, dossier: Dossier | null) {
     githubUrl: text(candidate.githubUrl),
     professionalSummary: candidate.aiProfile?.overview ?? candidate.aiProfile?.headline,
     // The AI's own reading of the whole record (worked-out years per skill, degree, standing answers...).
-    dossier: dossier ?? undefined,
+    // A cached dossier may hold an older count: the years worked out from the roles always win.
+    dossier: dossier ? { ...dossier, totalYearsExperience: totalYearsOf(candidate) ?? dossier.totalYearsExperience } : undefined,
   };
 }
 
@@ -193,7 +196,7 @@ function completeSkillAnswers(questions: FormQuestion[], answers: ModelAnswer[],
     if (tokens.some((t) => haystack.includes(t))) return "exact";
     return tokens.some((t) => FAMILIES.some((f) => f.includes(t) && f.some((other) => other !== t && other.length >= 2 && haystack.includes(other)))) ? "related" : null;
   };
-  const total = Number(dossier?.totalYearsExperience ?? candidate.yearsOfExperience ?? 0) || 0;
+  const total = Number(totalYearsOf(candidate) ?? dossier?.totalYearsExperience ?? 0) || 0;
   const yearsOf = (skill: string): number | null => {
     const hit = Object.entries(dossier?.skillYears ?? {}).find(([name]) => skill.split(/,|\/|&|\band\b/i).some((t) => compact(t) && compact(name) === compact(t)));
     return hit ? Number(hit[1]) : null;
