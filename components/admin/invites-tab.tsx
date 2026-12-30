@@ -12,7 +12,7 @@ import { ConfirmDialog } from "./dialogs";
 import { ErrorLine, RoleBadge, When, api, type Me, type Notify, type SharedLink } from "./shared";
 
 const STATUS_STYLE: Record<InviteStatus, { label: string; className: string }> = {
-  PENDING: { label: "Waiting", className: "bg-blue-50 text-blue-700 border-blue-200" },
+  PENDING: { label: "Waiting", className: "bg-brand-50 text-brand-700 border-brand-200" },
   EXPIRED: { label: "Expired", className: "bg-amber-50 text-amber-700 border-amber-200" },
   ACCEPTED: { label: "Accepted", className: "bg-emerald-50 text-emerald-700 border-emerald-200" },
   REVOKED: { label: "Cancelled", className: "bg-slate-100 text-slate-600 border-slate-200" },
@@ -75,7 +75,7 @@ export function InvitesTab(props: {
 
       {result?.error && result.key === key && <ErrorLine text={result.error} />}
 
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+      <div className="relative overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="w-full min-w-180 text-sm">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-left text-xs text-slate-500">

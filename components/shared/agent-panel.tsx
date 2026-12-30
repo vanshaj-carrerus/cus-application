@@ -46,6 +46,13 @@ interface RunView {
   startedAt: string;
   jobs: Array<{ portal: string; jobId: string; title: string; company?: string; location?: string; url?: string; outcome: string; reason?: string; at: string }>;
   log: Array<{ at: string; text: string }>;
+  summary?: {
+    text: string;
+    nextSteps: string[];
+    ai: boolean;
+    at: string;
+    reasons: Array<{ outcome: string; text: string; count: number }>;
+  } | null;
 }
 interface AppView {
   id: string;
@@ -94,6 +101,7 @@ export function AgentPanel({ candidateId, applicationsHref }: { candidateId: str
     setExt({ installed: !!r, paired: !!r?.paired, running: !!r?.running, supervises: !!r?.supervises });
   }, []);
 
+  const [summarizing, setSummarizing] = useState(false);
   const load = useCallback(async () => {
     const res = await fetch(`/api/agent/status?candidateId=${encodeURIComponent(candidateId)}`);
     const data = await res.json().catch(() => ({}));
@@ -101,6 +109,13 @@ export function AgentPanel({ candidateId, applicationsHref }: { candidateId: str
     setRun(data.run ?? null);
     setApps(data.applications ?? []);
   }, [candidateId]);
+
+  async function summarize() {
+    setSummarizing(true);
+    await fetch("/api/agent/status", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ candidateId, action: "summarize" }) }).catch(() => null);
+    setSummarizing(false);
+    void load();
+  }
 
   useEffect(() => {
     alive.current = true;
@@ -238,7 +253,37 @@ export function AgentPanel({ candidateId, applicationsHref }: { candidateId: str
                 <b className="text-emerald-700">{run.applied}</b> applied · {run.skipped} skipped · {run.failed} not finished · {run.supervised ? `up to ${run.target} to check` : `target ${run.target} in all`}
               </span>
               <span className="text-xs text-slate-500">{run.message}</span>
+              <Button size="sm" variant="outline" className="ml-auto" disabled={summarizing} onClick={() => void summarize()}>
+                {summarizing ? "Summarizing…" : "Summarize"}
+              </Button>
             </div>
+            {run.summary && (
+              <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-sm">
+                <div className="mb-1 text-xs text-slate-500">
+                  Summary{run.summary.ai ? "" : " (counts only: the AI could not write it this time)"}
+                </div>
+                <p className="text-slate-800">{run.summary.text}</p>
+                {run.summary.reasons.length > 0 && (
+                  <ul className="mt-2 list-disc space-y-0.5 pl-5 text-xs text-slate-600">
+                    {run.summary.reasons.slice(0, 5).map((r, i) => (
+                      <li key={i}>
+                        {r.count} × {r.text}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {run.summary.nextSteps.length > 0 && (
+                  <>
+                    <div className="mt-2 text-xs font-medium text-slate-700">Next steps</div>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-slate-700">
+                      {run.summary.nextSteps.map((s, i) => (
+                        <li key={i}>{s}</li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+            )}
             {run.log.length > 0 && (
               <div className="max-h-40 overflow-y-auto rounded-md bg-slate-900 p-2 font-mono text-[11px] leading-5 text-slate-200">
                 {run.log.slice(-25).map((l, i) => (
@@ -249,7 +294,7 @@ export function AgentPanel({ candidateId, applicationsHref }: { candidateId: str
               </div>
             )}
             {run.jobs.length > 0 && (
-              <div className="overflow-x-auto">
+              <div className="relative overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="text-slate-500">
                     <tr>
@@ -264,7 +309,7 @@ export function AgentPanel({ candidateId, applicationsHref }: { candidateId: str
                       <tr key={i} className="border-t border-slate-100 align-top">
                         <td className="py-1 pr-3">
                           {j.url ? (
-                            <a href={j.url} target="_blank" rel="noreferrer" className="font-medium text-slate-900 underline-offset-2 hover:underline">
+                            <a href={j.url} target="_blank" rel="noreferrer" className="font-medium text-brand-600 underline-offset-2 hover:underline">
                               {j.title}
                             </a>
                           ) : (

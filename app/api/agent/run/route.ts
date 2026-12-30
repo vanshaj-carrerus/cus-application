@@ -3,8 +3,10 @@ import { withHelperAuth } from "@/lib/api/helperAuth";
 import { connectDB } from "@/lib/db/mongodb";
 import { resolveHelperCandidate } from "@/lib/portals/helperCandidate";
 import { AgentRun } from "@/lib/models/AgentRun";
+import { saveRunSummary } from "@/lib/agent/runSummary";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 type Body = { candidateId?: string; runId?: string } & (
   | { action: "start"; portals: string[]; target?: number; supervised?: boolean }
@@ -40,6 +42,8 @@ export const POST = withHelperAuth(async (req, { user }) => {
   }
   if (body.action === "finish") {
     await AgentRun.updateOne({ _id: body.runId, candidateId }, { $set: { state: body.state, message: body.message?.slice(0, 300), finishedAt: new Date() } });
+    // The run's write-up is made as it ends; a failure to reach the AI leaves the plain summary, never blocks the finish.
+    await saveRunSummary(body.runId, candidateId);
     return NextResponse.json({ ok: true });
   }
   return NextResponse.json({ error: "Unknown action" }, { status: 400 });

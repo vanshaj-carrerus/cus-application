@@ -104,7 +104,7 @@ function AssignForm({ view, candidateId, candidateName, onClose, onSaved }: { vi
           <label key={o.id} className={`flex items-center gap-3 border-b border-slate-100 px-3 py-2 last:border-b-0 ${view.locked.includes(o.id) ? "opacity-60" : "cursor-pointer hover:bg-slate-50"}`}>
             <input
               type="checkbox"
-              className="h-4 w-4 accent-slate-900"
+              className="h-4 w-4 accent-brand-600"
               checked={picked.includes(o.id)}
               disabled={view.locked.includes(o.id)}
               onChange={() => setPicked((p) => (p.includes(o.id) ? p.filter((x) => x !== o.id) : [...p, o.id]))}

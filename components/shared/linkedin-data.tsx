@@ -98,7 +98,7 @@ export function LinkedInData({ candidateId, ext }: { candidateId?: string; ext: 
               <button
                 key={t.key}
                 onClick={() => setTab(t.key)}
-                className={`px-3 py-2 text-sm ${tab === t.key ? "border-b-2 border-slate-900 font-medium text-slate-900" : "text-slate-500 hover:text-slate-800"}`}
+                className={`px-3 py-2 text-sm ${tab === t.key ? "border-b-2 border-brand-600 font-medium text-slate-900" : "text-slate-500 hover:text-slate-800"}`}
               >
                 {t.label}
               </button>

@@ -1,5 +1,6 @@
 import { Candidate, type ICandidate } from "@/lib/models/Candidate";
 import { runJsonPrompt } from "@/lib/adapters/multiProviderAdapter";
+import { experienceFromRoles } from "@/lib/automation/experienceYears";
 
 /**
  * The application dossier: an AI reads the candidate's WHOLE record (profile, dated experience, education, skills and the
@@ -56,9 +57,12 @@ export async function getDossier(candidate: ICandidate): Promise<Dossier | null>
     preferredRoles: candidate.preferredRoles,
     noticePeriod: candidate.noticePeriod,
     workAuthorization: candidate.workAuthorization,
-    resumeText: candidate.resumeText?.slice(0, 9000),
+    resumeText: candidate.resumeText?.slice(0, 20000),
   };
   const today = new Date().toISOString().slice(0, 10);
+  // Counted from the dated roles here, so the AI reports this figure instead of estimating one.
+  const derived = experienceFromRoles((candidate.experience ?? []) as Array<{ startDate?: string; endDate?: string; isCurrent?: boolean }>);
+  const derivedNote = derived.roles > 0 ? `\nDERIVED FROM THE DATED ROLES (use exactly this for totalYearsExperience): ${derived.years} years, ${derived.months} months in total.` : "";
   const prompt = `You prepare a candidate's record for an automation that fills job applications. Read the whole record below (today is ${today}) and write down what application forms usually ask, WORKED OUT from the dates and text. Use ONLY the record. If something is not in the record, leave that field out: never guess a personal fact.
 
 Work out:
@@ -69,7 +73,7 @@ Work out:
 - oneLineSummary (one truthful sentence), strengths (up to 5), targetRoles (up to 5).
 - standingAnswers: short truthful answers keyed by topic, for example "current employer", "current job title", "total years of experience", "highest education", "willing to work remotely" (only if the record says), "notice period", "work authorization" (only if the record says), "desired roles". Skip any topic the record does not settle.
 
-RECORD
+RECORD${derivedNote}
 ${JSON.stringify(record)}
 
 Return JSON only with the keys above (omit what you cannot support).`;
@@ -77,6 +81,7 @@ Return JSON only with the keys above (omit what you cannot support).`;
   try {
     const { data } = await runJsonPrompt<Dossier>(prompt);
     if (data && typeof data === "object") {
+      if (derived.roles > 0) data.totalYearsExperience = derived.years;
       await Candidate.updateOne({ _id: candidate._id }, { $set: { applicationDossier: data, dossierAt: new Date() } });
       return data;
     }

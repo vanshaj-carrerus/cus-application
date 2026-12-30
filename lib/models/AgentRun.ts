@@ -38,6 +38,8 @@ export interface IAgentRun extends Document {
   stopRequested?: boolean;
   /** A person approved every application before it was sent. */
   supervised?: boolean;
+  /** The AI's write-up of the run (see lib/agent/runSummary.ts), made when the run ends or when asked for. */
+  summary?: unknown;
   startedAt: Date;
   finishedAt?: Date;
 }
@@ -63,6 +65,7 @@ const AgentRunSchema = new Schema<IAgentRun>(
     log: { type: [LogSchema], default: [] },
     stopRequested: Boolean,
     supervised: Boolean,
+    summary: { type: Schema.Types.Mixed },
     startedAt: { type: Date, default: Date.now },
     finishedAt: Date,
   },

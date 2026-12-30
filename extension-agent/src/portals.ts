@@ -23,6 +23,9 @@ export interface PortalConfig {
   nextUrl?: (firstHref: string, page: number) => string | null;
   /** Text areas that hold the job's description on the portal's own job page. */
   description?: string[];
+  /** The company and the place on a results card, where the portal marks them. */
+  company?: string;
+  place?: string;
 }
 
 const enc = encodeURIComponent;
@@ -108,6 +111,8 @@ export const PORTALS: PortalConfig[] = [
         return null;
       }
     },
+    company: "a.comp-name, [class*='comp-name' i]",
+    place: ".locWdth, [class*='loc-wrap' i]",
     description: [".styles_JDC__dang-inner-html__h0K4t", "[class*='job-desc' i]", "[class*='JDC' i]"],
   },
   {

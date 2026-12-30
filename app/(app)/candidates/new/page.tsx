@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Page, PageHeader } from "@/components/ui/page";
 
 function splitList(value: string): string[] {
   return value
@@ -71,15 +72,15 @@ export default function NewCandidatePage() {
   }
 
   return (
-    <div className="mx-auto flex max-w-2xl flex-col gap-4">
-      <h1 className="text-xl font-semibold text-slate-900">Add Candidate</h1>
+    <Page width="narrow">
+      <PageHeader title="Add candidate" back={{ href: "/candidates", label: "Candidates" }} />
 
       <Card>
         <CardHeader>
           <CardTitle>Candidate details</CardTitle>
         </CardHeader>
         <CardContent>
-          <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">Name *</label>
               <Input value={form.name} onChange={(e) => set("name", e.target.value)} required />
@@ -132,12 +133,12 @@ export default function NewCandidatePage() {
                 Cancel
               </Button>
               <Button type="submit" disabled={saving}>
-                {saving ? "Saving…" : "Create Candidate"}
+                {saving ? "Saving…" : "Add candidate"}
               </Button>
             </div>
           </form>
         </CardContent>
       </Card>
-    </div>
+    </Page>
   );
 }

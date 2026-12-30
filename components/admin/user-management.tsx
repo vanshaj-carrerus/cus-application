@@ -6,6 +6,7 @@ import { invitableRoles } from "@/lib/auth/roles";
 import type { OrgView } from "@/lib/services/orgService";
 import type { UserListResult } from "@/lib/services/userAdminService";
 import { Button } from "@/components/ui/button";
+import { Page, PageHeader, StatStrip } from "@/components/ui/page";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { ShareLinkDialog } from "./dialogs";
@@ -66,13 +67,11 @@ export function UserManagement({ me, mailConfigured }: { me: Me; mailConfigured:
   const staffActive = counts ? counts.activeByRole.SUPER_ADMIN + counts.activeByRole.ADMIN + counts.activeByRole.RECRUITER + counts.activeByRole.HIRING_MANAGER : null;
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-5">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900">Users &amp; roles</h1>
-          <p className="text-sm text-slate-500">Invite people, place them in departments and teams, and control what each role can do.</p>
-        </div>
-        <div className="flex items-center gap-3">
+    <Page>
+      <PageHeader
+        title="Users & roles"
+        description="Invite people, place them in departments and teams, and control what each role can do."
+        actions={<>
           <span
             className={cn("inline-flex items-center gap-1.5 text-xs", mailConfigured ? "text-emerald-700" : "text-amber-700")}
             title={mailConfigured ? "Invites and reset links go out by email." : "Set EMAIL_USER and EMAIL_PASS on the server to send email."}
@@ -85,16 +84,18 @@ export function UserManagement({ me, mailConfigured }: { me: Me; mailConfigured:
               <MailPlus /> Invite someone
             </Button>
           )}
-        </div>
-      </header>
+        </>}
+      />
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-        <Stat label="Active users" value={counts?.active} />
-        <Stat label="Staff" value={staffActive} />
-        <Stat label="Candidates with a login" value={counts?.activeByRole.CANDIDATE} />
-        <Stat label="Open invites" value={counts?.pendingInvites} />
-        <Stat label="Deactivated" value={counts?.deactivated} />
-      </div>
+      <StatStrip
+        items={[
+          { label: "Active users", value: counts?.active ?? "–" },
+          { label: "Staff", value: staffActive ?? "–" },
+          { label: "Candidates with a login", value: counts?.activeByRole.CANDIDATE ?? "–" },
+          { label: "Open invites", value: counts?.pendingInvites ?? "–" },
+          { label: "Deactivated", value: counts?.deactivated ?? "–" },
+        ]}
+      />
 
       {notice && (
         <div
@@ -118,7 +119,7 @@ export function UserManagement({ me, mailConfigured }: { me: Me; mailConfigured:
           <TabsTrigger value="users">Users</TabsTrigger>
           <TabsTrigger value="invites">
             Invites
-            {!!counts?.pendingInvites && <span className="rounded-full bg-slate-900 px-1.5 text-[10px] font-semibold leading-4 text-white">{counts.pendingInvites}</span>}
+            {!!counts?.pendingInvites && <span className="rounded-full bg-brand-600 px-1.5 text-[10px] font-semibold leading-4 text-white">{counts.pendingInvites}</span>}
           </TabsTrigger>
           <TabsTrigger value="org">Departments &amp; teams</TabsTrigger>
           <TabsTrigger value="permissions">Roles &amp; permissions</TabsTrigger>
@@ -152,7 +153,7 @@ export function UserManagement({ me, mailConfigured }: { me: Me; mailConfigured:
 
       <InviteDialog org={org} open={inviteOpen} onOpenChange={setInviteOpen} me={me} mailConfigured={mailConfigured} onInvited={onInvited} />
       <ShareLinkDialog shared={shared} onClose={() => setShared(null)} />
-    </div>
+    </Page>
   );
 }
 
@@ -162,11 +163,3 @@ function unitExists(org: OrgView | null, unit: string) {
   return org.departments.some((d) => `department:${d.id}` === unit || d.teams.some((t) => `team:${t.id}` === unit));
 }
 
-function Stat({ label, value }: { label: string; value: number | null | undefined }) {
-  return (
-    <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-      <div className="text-xl font-semibold tabular-nums text-slate-900">{value ?? "–"}</div>
-      <div className="text-xs text-slate-500">{label}</div>
-    </div>
-  );
-}

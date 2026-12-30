@@ -2,6 +2,7 @@
 
 import { useEffect, useState, use } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { statusLabel } from "@/lib/status-label";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -34,9 +35,9 @@ export default function PortalApplicationDetailPage({ params }: { params: Promis
   if (!app) return <p className="text-sm text-slate-500">Application not found.</p>;
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-4">
+    <div className="stagger mx-auto flex max-w-4xl flex-col gap-5">
       <div>
-        <h1 className="text-xl font-semibold text-slate-900">{app.jobId?.title}</h1>
+        <h1 className="text-2xl font-semibold text-slate-900">{app.jobId?.title}</h1>
         <p className="text-sm text-slate-500">
           {app.jobId?.company} {app.jobId?.location && `· ${app.jobId.location}`}
         </p>
@@ -47,7 +48,7 @@ export default function PortalApplicationDetailPage({ params }: { params: Promis
           <CardTitle>Status</CardTitle>
         </CardHeader>
         <CardContent>
-          <Badge variant="info">{app.status.replace(/_/g, " ")}</Badge>
+          <Badge variant="info">{statusLabel(app.status)}</Badge>
           <dl className="mt-3 grid gap-1 text-sm text-slate-700">
             {app.jobId?.source && (
               <div>
@@ -74,7 +75,7 @@ export default function PortalApplicationDetailPage({ params }: { params: Promis
             {app.confirmationData?.submittedUrl && (
               <div>
                 <div className="text-xs text-slate-500">The page the application was submitted on</div>
-                <a className="break-all text-blue-700 underline" href={app.confirmationData.submittedUrl} target="_blank" rel="noreferrer">
+                <a className="break-all text-brand-700 underline" href={app.confirmationData.submittedUrl} target="_blank" rel="noreferrer">
                   {app.confirmationData.submittedUrl}
                 </a>
               </div>
@@ -82,7 +83,7 @@ export default function PortalApplicationDetailPage({ params }: { params: Promis
             {(app.jobId?.applicationUrl || app.jobId?.sourceUrl) && (
               <div>
                 <div className="text-xs text-slate-500">The job posting</div>
-                <a className="break-all text-blue-700 underline" href={(app.jobId?.applicationUrl || app.jobId?.sourceUrl) as string} target="_blank" rel="noreferrer">
+                <a className="break-all text-brand-700 underline" href={(app.jobId?.applicationUrl || app.jobId?.sourceUrl) as string} target="_blank" rel="noreferrer">
                   {app.jobId?.applicationUrl || app.jobId?.sourceUrl}
                 </a>
               </div>
@@ -138,7 +139,7 @@ export default function PortalApplicationDetailPage({ params }: { params: Promis
           {app.timeline?.map((t, i) => (
             <div key={i} className="flex items-center gap-2 text-sm text-slate-700">
               <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
-              {t.status && <span className="font-medium">{t.status.replace(/_/g, " ")}</span>}
+              {t.status && <span className="font-medium">{statusLabel(t.status)}</span>}
               <span className="text-xs text-slate-400">{new Date(t.changedAt).toLocaleString()}</span>
               {t.note && <span className="text-xs text-slate-500">— {t.note}</span>}
             </div>

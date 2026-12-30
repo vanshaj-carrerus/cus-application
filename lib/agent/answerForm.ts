@@ -60,7 +60,7 @@ CANDIDATE FACTS
 ${JSON.stringify(buildFacts(candidate, dossier))}
 
 RESUME
-${resume.slice(0, 5000) || "(no resume text on file)"}
+${resume.slice(0, 12000) || "(no resume text on file)"}
 
 QUESTIONS
 ${JSON.stringify(list)}

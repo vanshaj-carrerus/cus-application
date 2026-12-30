@@ -1,120 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Page } from "playwright";
-import type * as Agent from "../src/agent";
-import type { Question } from "../src/forms";
-import type { SnapEl } from "../src/dom";
-import { bundle, getBrowser } from "./harness";
+import { runScenario as run } from "./scenario";
 
 /**
  * The agent's whole job loop on one page flow per portal, with the background worker and the AI played by this file. The pages follow
  * extension/src/portals/PLAYBOOKS.md; they are models of the portals, so a real portal still needs its supervised runs.
  */
-
-declare const T: typeof Agent;
-type Message = Record<string, unknown> & { type: string };
-interface Scenario {
-  portal: string;
-  url: string;
-  /** Page per address (without its query). */
-  pages: Record<string, string>;
-  supervised?: boolean;
-  answers?: Record<string, string | boolean | null>;
-  /** The AI's look at a page with no obvious way on: the text of the element to press. */
-  press?: RegExp;
-  /** What the person does when asked to check the application. */
-  onReview?: (page: Page, sent: string[]) => Promise<void>;
-  stopWhenPaused?: boolean;
-}
-
-const CANDIDATE = { name: "Asha Rao", firstName: "Asha", lastName: "Rao", email: "asha@example.com", phone: "9876543210", city: "Ahmedabad" };
-
-async function run(s: Scenario) {
-  const context = await (await getBrowser()).newContext({ viewport: { width: 1280, height: 900 } });
-  const page = await context.newPage();
-  page.setDefaultTimeout(8_000);
-  const sent: string[] = [];
-  const log: string[] = [];
-  const states: string[] = [];
-  let reviews = 0;
-  let steps = 0;
-  let review: { decision: string; corrected: string[] } | undefined;
-  let finish!: (r: { outcome: string; reason?: string }) => void;
-  let fail!: (e: unknown) => void;
-  const done = new Promise<{ outcome: string; reason?: string }>((resolve, reject) => ([finish, fail] = [resolve, reject]));
-
-  await context.route("**/*", async (route) => {
-    const req = route.request();
-    const url = new URL(req.url());
-    if (req.method() === "POST") sent.push(decodeURIComponent((req.postData() ?? "").replace(/\+/g, " ")));
-    const html = s.pages[url.origin + url.pathname];
-    await route.fulfill(html === undefined ? { status: 404, body: "" } : { contentType: "text/html", body: `<!doctype html><html><body>${html}</body></html>` });
-  });
-
-  await page.exposeFunction("__bg", async (m: Message) => {
-    switch (m.type) {
-      case "agent:task":
-        return { kind: "job" };
-      case "agent:note":
-        log.push(String(m.text));
-        if (m.step) steps++;
-        return {};
-      case "agent:steps":
-        return { steps };
-      case "agent:tick":
-        return { active: true, over: steps > 70, stop: !!s.stopWhenPaused && states.at(-1) === "PAUSED" };
-      case "agent:state":
-        states.push(String(m.state));
-        if (m.state === "PAUSED") {
-          reviews++;
-          s.onReview?.(page, sent).catch(fail);
-        }
-        return { ok: true };
-      case "agent:review":
-        review = { decision: String(m.decision), corrected: m.corrected as string[] };
-        return { ok: true };
-      case "agent:fit":
-        return { verdict: { fit: true, score: 90, reason: "matches" } };
-      case "agent:resume":
-        return { resume: { name: "asha.pdf", mime: "application/pdf", base64: "JVBERg==" } };
-      case "agent:answer":
-        return {
-          answers: (m.questions as Question[]).map((q) => {
-            const hit = Object.entries(s.answers ?? {}).find(([label]) => q.label.includes(label));
-            return !hit || hit[1] === null ? { id: q.id, missing: true } : typeof hit[1] === "boolean" ? { id: q.id, checked: hit[1] } : { id: q.id, value: hit[1] };
-          }),
-        };
-      case "agent:decide": {
-        const el = (m.snapshot as { elements: SnapEl[] }).elements.find((e) => s.press?.test(e.text ?? ""));
-        return { step: el ? { status: "act", reason: `press ${el.text}`, actions: [{ op: "click", i: el.i }] } : { status: "give_up", reason: "nothing to press" } };
-      }
-      case "agent:jobDone":
-        finish({ outcome: String(m.outcome), reason: m.reason as string });
-        return { ok: true };
-    }
-    return null;
-  });
-  const task = { seq: 1, portal: s.portal, job: { id: "1", title: "Java Developer", company: "Acme" }, candidate: CANDIDATE, notBefore: 0, history: [], supervised: !!s.supervised };
-  await page.addInitScript({
-    content: `
-      window.chrome = { runtime: { sendMessage: (m, cb) => window.__bg(m).then(cb), lastError: undefined } };
-      // The agent's pauses run four times faster here, and its closed panel is opened up so the test can press its buttons.
-      const later = window.setTimeout; window.setTimeout = (f, ms, ...a) => later(f, (ms || 0) / 4, ...a);
-      const attach = Element.prototype.attachShadow; Element.prototype.attachShadow = function () { return attach.call(this, { mode: "open" }); };
-      ${await bundle("extension-agent/src/agent")}
-      if (window === window.top) document.addEventListener("DOMContentLoaded", () => window.__bg({ type: "agent:task" }).then(() => T.runJob(${JSON.stringify(task)})));`,
-  });
-
-  const timer = setTimeout(() => fail(new Error(`The job never ended. Log:\n${log.join("\n")}`)), 40_000);
-  try {
-    await page.goto(s.url);
-    const result = await done;
-    return { ...result, sent, log, states, review, reviews };
-  } finally {
-    clearTimeout(timer);
-    await context.close();
-  }
-}
 
 const decide = (decision: string) => (page: Page) => page.click(`[data-cus-agent="review"] button[data-decision="${decision}"]`);
 /** Approves, but first makes sure nothing went out while the person was looking. */
@@ -271,5 +163,13 @@ describe("one application on each portal", { concurrency: 4 }, () => {
     const r = await run({ ...ats('<label>Full name <input name="n" required></label><label>Current CTC * <input name="c" required></label>'), answers: { "Current CTC": null } });
     assert.deepEqual([r.outcome, r.sent.length], ["NEEDS_HUMAN", 0], r.log.join("\n"));
     assert.match(r.reason ?? "", /Current CTC/);
+  });
+
+  it("a page with no way in is scanned again before the job is given up: three scans, then failed", async () => {
+    const r = await run({ portal: "GLASSDOOR", url: "https://www.glassdoor.co.in/job-listing/dead-end.htm", pages: { "https://www.glassdoor.co.in/job-listing/dead-end.htm": `${DESCRIPTION}<p>Nothing to apply through here.</p></main>` } });
+    assert.equal(r.outcome, "FAILED", r.log.join("\n"));
+    assert.ok(r.log.some((l) => /no way in yet \(1 of 3 scans\)/.test(l)), r.log.join("\n"));
+    assert.ok(r.log.some((l) => /no way in yet \(2 of 3 scans\)/.test(l)), r.log.join("\n"));
+    assert.deepEqual(r.sent, []);
   });
 });

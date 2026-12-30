@@ -8,7 +8,7 @@ import { PASSWORD_MIN_LENGTH, passwordProblem } from "@/lib/auth/roles";
 import type { LinkInfo } from "@/lib/services/inviteService";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { AuthShell } from "@/components/auth/auth-shell";
 
 const DEAD_LINK: Record<Exclude<LinkInfo["state"], "valid">, { title: string; text: string }> = {
   invalid: { title: "This link doesn't work", text: "Check that you opened the whole link from the email. If it still doesn't work, ask your admin for a new one." },
@@ -16,20 +16,6 @@ const DEAD_LINK: Record<Exclude<LinkInfo["state"], "valid">, { title: string; te
   used: { title: "This link was already used", text: "If you've already set your password, sign in with your email and that password." },
   revoked: { title: "This link was cancelled", text: "Ask your admin for a new one, or use Forgot password if you already have an account." },
 };
-
-function Shell({ title, description, children }: { title: string; description?: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-10">
-      <Card className="w-full max-w-sm">
-        <CardHeader>
-          <CardTitle className="text-xl">{title}</CardTitle>
-          {description && <CardDescription>{description}</CardDescription>}
-        </CardHeader>
-        <CardContent>{children}</CardContent>
-      </Card>
-    </div>
-  );
-}
 
 export function AcceptInviteForm({ token, info, signedInAs }: { token: string; info: LinkInfo; signedInAs: string | null }) {
   const router = useRouter();
@@ -43,7 +29,7 @@ export function AcceptInviteForm({ token, info, signedInAs }: { token: string; i
   if (info.state !== "valid") {
     const dead = DEAD_LINK[info.state];
     return (
-      <Shell title={dead.title}>
+      <AuthShell title={dead.title}>
         <p className="text-sm text-slate-600">{dead.text}</p>
         <Button asChild className="mt-4 w-full">
           <Link href="/login">Go to sign in</Link>
@@ -53,7 +39,7 @@ export function AcceptInviteForm({ token, info, signedInAs }: { token: string; i
             Forgot password?
           </Link>
         </p>
-      </Shell>
+      </AuthShell>
     );
   }
 
@@ -89,7 +75,7 @@ export function AcceptInviteForm({ token, info, signedInAs }: { token: string; i
   }
 
   return (
-    <Shell
+    <AuthShell
       title={isReset ? "Choose a new password" : "Set up your account"}
       description={
         isReset ? (
@@ -167,11 +153,11 @@ export function AcceptInviteForm({ token, info, signedInAs }: { token: string; i
         </Button>
         <p className="text-center text-xs text-slate-500">
           Already set up?{" "}
-          <Link href="/login" className="font-medium text-slate-900 underline underline-offset-2">
+          <Link href="/login" className="font-medium text-brand-600 underline underline-offset-2">
             Sign in
           </Link>
         </p>
       </form>
-    </Shell>
+    </AuthShell>
   );
 }

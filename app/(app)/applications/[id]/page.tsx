@@ -4,6 +4,10 @@ import { useEffect, useState, useCallback, use } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Page, PageHeader } from "@/components/ui/page";
+import { NativeSelect } from "@/components/ui/native-select";
+import { confirmAction, toast } from "@/components/ui/feedback";
+import { statusLabel } from "@/lib/status-label";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -100,11 +104,13 @@ export default function ApplicationDetailPage({ params }: { params: Promise<{ id
   async function updateStatus(status: string) {
     setUpdating(true);
     try {
-      await fetch(`/api/applications/${id}`, {
+      const res = await fetch(`/api/applications/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
+      if (res.ok) toast.success(`Status changed to ${statusLabel(status)}.`);
+      else toast.error((await res.json().catch(() => ({}))).error ?? "The status couldn't be changed.");
       await load();
     } finally {
       setUpdating(false);
@@ -112,57 +118,69 @@ export default function ApplicationDetailPage({ params }: { params: Promise<{ id
   }
 
   async function handleDelete() {
-    if (!confirm("Delete this application? This cannot be undone.")) return;
+    if (!(await confirmAction({ title: "Delete this application?", text: "This cannot be undone.", action: "Delete application", destructive: true }))) return;
     setDeleting(true);
     try {
       const res = await fetch(`/api/applications/${id}`, { method: "DELETE" });
       if (res.ok) {
+        toast.success("Application deleted.");
         router.push("/applications");
       } else {
         const data = await res.json().catch(() => ({}));
-        alert(data.error ?? "Failed to delete application");
+        toast.error(data.error ?? "The application couldn't be deleted.");
       }
     } finally {
       setDeleting(false);
     }
   }
 
-  if (loading) return <Skeleton className="h-96 w-full max-w-3xl" />;
+  if (loading && !app) return <Skeleton className="mx-auto h-96 w-full max-w-4xl" />;
   if (!app) return <p className="text-sm text-slate-500">Application not found.</p>;
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-4">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900">
+    <Page width="medium">
+      <PageHeader
+        title={app.jobId?.title ?? "Application"}
+        description={
+          <>
             {app.candidateId?._id ? (
-              <Link href={`/candidates/${app.candidateId._id}`} className="hover:underline">
+              <Link href={`/candidates/${app.candidateId._id}`} className="font-medium text-brand-600 underline-offset-2 hover:underline">
                 {app.candidateId.name}
               </Link>
             ) : (
               app.candidateId?.name
-            )}{" "}
-            → {app.jobId?.title}
-          </h1>
-          <p className="text-sm text-slate-500">{app.jobId?.company}</p>
-        </div>
-        <Button variant="destructive" size="sm" onClick={handleDelete} disabled={deleting}>
-          <Trash2 />
-          {deleting ? "Deleting…" : "Delete"}
-        </Button>
-      </div>
+            )}
+            {app.jobId?.company && ` for ${app.jobId.company}`}
+          </>
+        }
+        back={{ href: "/applications", label: "Applications" }}
+        actions={
+          <>
+            {app.jobId?._id && (
+              <Button variant="outline" asChild>
+                <Link href={`/jobs/${app.jobId._id}`}>View job</Link>
+              </Button>
+            )}
+            <Button variant="outline" className="text-red-600 hover:border-red-200 hover:bg-red-50" onClick={handleDelete} disabled={deleting}>
+              <Trash2 />
+              {deleting ? "Deleting…" : "Delete"}
+            </Button>
+          </>
+        }
+      />
 
       <Card>
         <CardHeader>
           <CardTitle>Status</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center gap-2">
-          <Badge variant="info">{app.status.replace(/_/g, " ")}</Badge>
+          <Badge variant="info">{statusLabel(app.status)}</Badge>
           {app.automationStatus && app.automationStatus !== "NOT_QUEUED" && (
-            <Badge variant={AUTOMATION_VARIANT[app.automationStatus] ?? "secondary"}>Automation: {app.automationStatus.replace(/_/g, " ")}</Badge>
+            <Badge variant={AUTOMATION_VARIANT[app.automationStatus] ?? "secondary"}>Automation: {statusLabel(app.automationStatus).toLowerCase()}</Badge>
           )}
-          <select
-            className="rounded-md border border-slate-200 px-2 py-1 text-xs"
+          <NativeSelect
+            aria-label="Change status"
+            className="ml-auto h-8"
             disabled={updating}
             value=""
             onChange={(e) => e.target.value && updateStatus(e.target.value)}
@@ -170,17 +188,17 @@ export default function ApplicationDetailPage({ params }: { params: Promise<{ id
             <option value="">Change status…</option>
             {APPLICATION_STATUSES.map((s) => (
               <option key={s} value={s}>
-                {s.replace(/_/g, " ")}
+                {statusLabel(s)}
               </option>
             ))}
-          </select>
+          </NativeSelect>
         </CardContent>
       </Card>
 
       {app.failureReason && (
         <Card className="border-red-200 bg-red-50">
           <CardHeader>
-            <CardTitle className="text-red-700">Automation Failed</CardTitle>
+            <CardTitle className="text-red-700">Automation failed</CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-red-700">{app.failureReason}</CardContent>
         </Card>
@@ -189,7 +207,7 @@ export default function ApplicationDetailPage({ params }: { params: Promise<{ id
       {(app.resumeVersionId?.fileUrl || app.applicationProofScreenshot) && (
         <Card>
           <CardHeader>
-            <CardTitle>Auto-Apply Artifacts</CardTitle>
+            <CardTitle>Resume and proof</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             {app.resumeVersionId?.fileUrl && (
@@ -218,22 +236,22 @@ export default function ApplicationDetailPage({ params }: { params: Promise<{ id
       {app.coverLetter && (
         <Card>
           <CardHeader>
-            <CardTitle>Cover Letter</CardTitle>
+            <CardTitle>Cover letter</CardTitle>
           </CardHeader>
-          <CardContent className="whitespace-pre-wrap text-sm text-slate-700">{app.coverLetter}</CardContent>
+          <CardContent className="max-w-[70ch] whitespace-pre-wrap text-sm leading-relaxed text-slate-700">{app.coverLetter}</CardContent>
         </Card>
       )}
 
       {attempts.length > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle>Automation Attempts</CardTitle>
+            <CardTitle>Automation attempts</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             {attempts.map((attempt) => (
               <div key={attempt._id} className="rounded-md border border-slate-200 p-3">
                 <div className="mb-2 flex items-center gap-2">
-                  <Badge variant={ATTEMPT_STATUS_VARIANT[attempt.status] ?? "secondary"}>{attempt.status.replace(/_/g, " ")}</Badge>
+                  <Badge variant={ATTEMPT_STATUS_VARIANT[attempt.status] ?? "secondary"}>{statusLabel(attempt.status)}</Badge>
                   <span className="text-xs text-slate-500">
                     Attempt #{attempt.attemptNumber} · {attempt.board} · {new Date(attempt.startedAt).toLocaleString()}
                   </span>
@@ -268,26 +286,22 @@ export default function ApplicationDetailPage({ params }: { params: Promise<{ id
         <CardHeader>
           <CardTitle>Timeline</CardTitle>
         </CardHeader>
-        <CardContent className="flex flex-col gap-2">
-          {app.timeline?.map((t, i) => (
-            <div key={i} className="flex items-center gap-2 text-sm text-slate-700">
-              <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
-              {t.status && <span className="font-medium">{t.status.replace(/_/g, " ")}</span>}
-              <span className="text-xs text-slate-400">{new Date(t.changedAt).toLocaleString()}</span>
-              {t.note && <span className="text-xs text-slate-500">— {t.note}</span>}
-            </div>
-          ))}
+        <CardContent>
+          <ol className="flex flex-col">
+            {app.timeline?.map((t, i) => (
+              <li key={i} className="relative flex gap-3 pb-5 text-sm last:pb-0 [&:not(:last-child)]:before:absolute [&:not(:last-child)]:before:bottom-0 [&:not(:last-child)]:before:left-[0.3125rem] [&:not(:last-child)]:before:top-4 [&:not(:last-child)]:before:w-px [&:not(:last-child)]:before:bg-slate-200">
+                <span className={`mt-1 size-[0.6875rem] shrink-0 rounded-full border-2 ${i === (app.timeline?.length ?? 0) - 1 ? "border-brand-600 bg-brand-600" : "border-slate-300 bg-white"}`} />
+                <div>
+                  <div className="font-medium text-slate-900">{t.status ? statusLabel(t.status) : t.note}</div>
+                  {t.status && t.note && <div className="text-slate-600">{t.note}</div>}
+                  <div className="text-xs text-slate-500">{new Date(t.changedAt).toLocaleString()}</div>
+                </div>
+              </li>
+            ))}
+          </ol>
         </CardContent>
       </Card>
 
-      <div className="flex gap-2">
-        <Button variant="outline" asChild>
-          <a href={`/candidates/${app.candidateId?._id}`}>View Candidate</a>
-        </Button>
-        <Button variant="outline" asChild>
-          <a href={`/jobs/${app.jobId?._id}`}>View Job</a>
-        </Button>
-      </div>
-    </div>
+    </Page>
   );
 }

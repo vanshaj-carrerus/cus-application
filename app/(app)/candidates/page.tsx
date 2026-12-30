@@ -3,11 +3,15 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Card, CardContent } from "@/components/ui/card";
+import { Avatar } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
+import { EmptyState, Page, PageHeader, Row, RowLink, RowList } from "@/components/ui/page";
+import { Pager } from "@/components/ui/pager";
+import { SearchField } from "@/components/ui/search-field";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Search, Upload, Plus } from "lucide-react";
+import { toast } from "@/components/ui/feedback";
+import { useDebounced } from "@/components/ui/use-debounced";
+import { Upload, UserCheck, UserPlus, Users } from "lucide-react";
 
 interface CandidateRow {
   _id: string;
@@ -21,21 +25,33 @@ interface CandidateRow {
 }
 
 export default function CandidatesPage() {
-  const [candidates, setCandidates] = useState<CandidateRow[]>([]);
+  // null until the first answer; later searches keep the current rows on screen (dimmed) while the next ones load.
+  const [candidates, setCandidates] = useState<CandidateRow[] | null>(null);
   const [loading, setLoading] = useState(true);
-  const [q, setQ] = useState("");
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [count, setCount] = useState({ total: 0, pages: 1 });
+  const q = useDebounced(search.trim());
+  const latest = useRef(0);
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
+    const request = ++latest.current;
     setLoading(true);
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ page: String(page) });
     if (q) params.set("q", q);
-    const res = await fetch(`/api/candidates?${params.toString()}`);
-    const data = await res.json();
-    setCandidates(data.candidates ?? []);
+    const data = await fetch(`/api/candidates?${params}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    if (request !== latest.current) return; // a newer search already went out
+    // The last row of the last page was deleted: step back a page rather than show an empty one.
+    if (data && page > 1 && !data.candidates?.length) return setPage(page - 1);
+    if (!data) toast.error("The candidates couldn't be loaded. Check your connection and try again.");
+    setCandidates((rows) => data?.candidates ?? rows ?? []);
+    if (data) setCount({ total: data.total ?? 0, pages: data.pages ?? 1 });
     setLoading(false);
-  }, [q]);
+  }, [q, page]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- initial data fetch on mount
@@ -50,10 +66,12 @@ export default function CandidatesPage() {
       const formData = new FormData();
       formData.append("file", file);
       const res = await fetch("/api/candidates/upload-resume", { method: "POST", body: formData });
-      if (res.ok) await load();
-      else {
+      if (res.ok) {
+        toast.success(`Added a candidate from ${file.name}.`);
+        await load();
+      } else {
         const data = await res.json().catch(() => ({}));
-        alert(data.error ?? "Upload failed");
+        toast.error(data.error ?? "The resume couldn't be uploaded.");
       }
     } finally {
       setUploading(false);
@@ -62,69 +80,83 @@ export default function CandidatesPage() {
   }
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-4">
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-        <h1 className="text-xl font-semibold text-slate-900">Candidates</h1>
-        <div className="flex gap-2">
-          <input ref={fileRef} type="file" accept=".pdf,.doc,.docx" onChange={handleUpload} className="hidden" id="resume-upload" />
-          <Button asChild disabled={uploading} variant="secondary">
-            <label htmlFor="resume-upload" className="cursor-pointer">
-              <Upload className={uploading ? "animate-pulse" : ""} />
-              {uploading ? "Parsing resume…" : "Upload Resume"}
-            </label>
-          </Button>
-          <Button asChild>
-            <Link href="/candidates/new">
-              <Plus />
-              Add Candidate
-            </Link>
-          </Button>
-        </div>
-      </div>
+    <Page>
+      <PageHeader
+        title="Candidates"
+        description="Everyone you're placing. Upload a resume and the profile fills itself in."
+        actions={
+          <>
+            <input ref={fileRef} type="file" accept=".pdf,.doc,.docx" onChange={handleUpload} className="peer sr-only" id="resume-upload" disabled={uploading} aria-label="Upload resume" />
+            <Button asChild variant="outline" className={uploading ? "pointer-events-none opacity-60" : "peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-brand-500"}>
+              <label htmlFor="resume-upload" className="cursor-pointer">
+                <Upload className={uploading ? "animate-pulse" : ""} />
+                {uploading ? "Reading resume…" : "Upload resume"}
+              </label>
+            </Button>
+            <Button asChild>
+              <Link href="/candidates/new">
+                <UserPlus />
+                Add candidate
+              </Link>
+            </Button>
+          </>
+        }
+      />
 
-      <div className="relative max-w-sm">
-        <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search candidates…" className="pl-8" />
-      </div>
+      <SearchField
+        aria-label="Search candidates"
+        placeholder="Search candidates"
+        value={search}
+        onChange={(e) => {
+          setSearch(e.target.value);
+          setPage(1);
+        }}
+      />
 
-      {loading ? (
-        <div className="space-y-2">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <Skeleton key={i} className="h-16 w-full" />
-          ))}
-        </div>
+      {!candidates ? (
+        <Skeleton className="h-96 w-full" />
       ) : candidates.length === 0 ? (
-        <Card>
-          <CardContent className="p-8 text-center text-sm text-slate-500">
-            {q ? "No candidates match." : "No candidates here yet. You see the candidates assigned to you; upload a resume to add one."}
-          </CardContent>
-        </Card>
+        <EmptyState icon={Users} title={q ? `No candidates match “${q}”` : "No candidates here yet"}>
+          {q ? "Try a name, a skill or a location." : "You see the candidates assigned to you. Upload a resume to add one."}
+        </EmptyState>
       ) : (
-        <div className="grid gap-3">
+        <RowList aria-busy={loading} className={loading ? "opacity-60 transition-opacity" : "transition-opacity"}>
           {candidates.map((c) => (
-            <Link key={c._id} href={`/candidates/${c._id}`}>
-              <Card className="transition-shadow hover:shadow-md">
-                <CardContent className="flex flex-wrap items-center justify-between gap-2 p-4">
-                  <div>
-                    <div className="font-medium text-slate-900">{c.name}</div>
-                    <div className="text-xs text-slate-500">
-                      {c.location || "Location unknown"} {c.yearsOfExperience != null && `· ${c.yearsOfExperience} yrs`} {c.careerLevel && `· ${c.careerLevel}`}
-                    </div>
-                    <div className="text-xs text-slate-500">{c.assignees?.length ? `Assigned to ${c.assignees.map((a) => a.name).join(", ")}` : <span className="text-amber-700">Not assigned to anyone</span>}</div>
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {c.skills.slice(0, 5).map((s) => (
-                      <Badge key={s} variant="secondary">
-                        {s}
-                      </Badge>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            </Link>
+            <Row key={c._id}>
+              <Avatar name={c.name} />
+              <div className="min-w-0 flex-1">
+                <RowLink href={`/candidates/${c._id}`}>{c.name}</RowLink>
+                <p className="truncate text-sm text-slate-500">
+                  {[c.location || "Location unknown", c.yearsOfExperience != null && `${c.yearsOfExperience} yrs`, c.careerLevel].filter(Boolean).join(" · ")}
+                </p>
+              </div>
+              <div className="hidden w-72 shrink-0 items-center gap-1 overflow-hidden lg:flex">
+                {c.skills.slice(0, 3).map((s) => (
+                  <Badge key={s} variant="secondary" className="min-w-0">
+                    <span className="truncate">{s}</span>
+                  </Badge>
+                ))}
+                {c.skills.length > 3 && <span className="px-1 py-0.5 text-xs text-slate-500">+{c.skills.length - 3}</span>}
+              </div>
+              <div className="hidden w-44 shrink-0 text-sm sm:block">
+                {c.assignees?.length ? (
+                  <span className="flex items-center gap-2 text-slate-600" title={`Assigned to ${c.assignees.map((a) => a.name).join(", ")}`}>
+                    <UserCheck className="size-4 shrink-0 text-slate-400" aria-hidden />
+                    <span className="sr-only">Assigned to </span>
+                    <span className="truncate">
+                      {c.assignees[0].name}
+                      {c.assignees.length > 1 && ` +${c.assignees.length - 1}`}
+                    </span>
+                  </span>
+                ) : (
+                  <span className="text-amber-700">Not assigned</span>
+                )}
+              </div>
+            </Row>
           ))}
-        </div>
+        </RowList>
       )}
-    </div>
+      <Pager page={page} pages={count.pages} total={count.total} noun="candidates" onPage={setPage} />
+    </Page>
   );
 }

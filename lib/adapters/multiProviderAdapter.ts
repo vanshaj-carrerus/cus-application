@@ -17,6 +17,21 @@ export interface EngineResult<T> {
   model: string;
 }
 
+// gemini-flash-lite-latest is Google's auto-updating alias (LTS anchor) — it keeps
+// pointing at a current Flash Lite model so this entry shouldn't need updating.
+const GEMINI_MODELS = ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
+// openai/gpt-oss-20b is the LTS anchor (undated open-weight id, currently working on
+// this org's key). The rest need enabling at console.groq.com/settings/limits.
+const GROQ_MODELS = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "qwen/qwen3.6-27b"];
+/** Each provider's stronger models first, for the decisions that end a job. */
+const STRONG_GEMINI = ["gemini-3.8-flash", "gemini-flash-lite-latest", "gemini-3.1-flash-lite"];
+const STRONG_GROQ = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"];
+/** A model that is overloaded may never answer at all: after this long the next one is asked. */
+const MODEL_LIMIT_MS = 60_000;
+const QUICK_LIMIT_MS = 15_000;
+/** Models that did not answer in time are left out for ten minutes, so not every question waits for them. */
+const restingUntil = new Map<string, number>();
+
 function parseJsonSafely<T>(raw: string): T {
   const cleaned = raw
     .trim()
@@ -27,27 +42,27 @@ function parseJsonSafely<T>(raw: string): T {
   return JSON.parse(cleaned) as T;
 }
 
-async function tryGemini<T>(prompt: string): Promise<EngineResult<T>> {
+async function tryGemini<T>(prompt: string, models = GEMINI_MODELS, limitMs = MODEL_LIMIT_MS): Promise<EngineResult<T>> {
   if (!env.geminiApiKey) {
     throw new Error("GEMINI_API_KEY is not configured.");
   }
   const genAI = new GoogleGenerativeAI(env.geminiApiKey);
-  // gemini-flash-lite-latest is Google's auto-updating alias (LTS anchor) — it keeps
-  // pointing at a current Flash Lite model so this entry shouldn't need updating.
-  const models = ["gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"];
 
   for (const modelId of models) {
+    if ((restingUntil.get(modelId) ?? 0) > Date.now()) continue;
+    const startedAt = Date.now();
     try {
       const model = genAI.getGenerativeModel({
         model: modelId,
         generationConfig: { responseMimeType: "application/json" },
       });
-      const result = await model.generateContent(prompt);
+      const result = await model.generateContent(prompt, { timeout: limitMs });
       return {
         data: parseJsonSafely<T>(result.response.text()),
         model: `gemini-${modelId}`,
       };
     } catch {
+      if (Date.now() - startedAt >= limitMs - 500) restingUntil.set(modelId, Date.now() + 10 * 60_000);
       // try next model
     }
   }
@@ -55,18 +70,16 @@ async function tryGemini<T>(prompt: string): Promise<EngineResult<T>> {
   throw new Error("Gemini chain exhausted.");
 }
 
-async function tryGroqChain<T>(prompt: string): Promise<EngineResult<T>> {
+async function tryGroqChain<T>(prompt: string, models = GROQ_MODELS, limitMs = MODEL_LIMIT_MS): Promise<EngineResult<T>> {
   if (!env.groqApiKey) {
     throw new Error("GROQ_API_KEY is not configured.");
   }
-  // openai/gpt-oss-20b is the LTS anchor (undated open-weight id, currently working on
-  // this org's key). The rest need enabling at console.groq.com/settings/limits.
-  const models = ["openai/gpt-oss-20b", "openai/gpt-oss-120b", "qwen/qwen3.8-27b", "qwen/qwen3.6-27b"];
 
   for (const modelId of models) {
     try {
       const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
+        signal: AbortSignal.timeout(limitMs),
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${env.groqApiKey}`,
@@ -93,7 +106,7 @@ async function tryGroqChain<T>(prompt: string): Promise<EngineResult<T>> {
   throw new Error("Groq chain exhausted.");
 }
 
-async function tryMistralChain<T>(prompt: string): Promise<EngineResult<T>> {
+async function tryMistralChain<T>(prompt: string, limitMs = MODEL_LIMIT_MS): Promise<EngineResult<T>> {
   if (!env.mistralApiKey) {
     throw new Error("MISTRAL_API_KEY is not configured.");
   }
@@ -103,6 +116,7 @@ async function tryMistralChain<T>(prompt: string): Promise<EngineResult<T>> {
     try {
       const res = await fetch("https://api.mistral.ai/v1/chat/completions", {
         method: "POST",
+        signal: AbortSignal.timeout(limitMs),
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${env.mistralApiKey}`,
@@ -130,7 +144,7 @@ async function tryMistralChain<T>(prompt: string): Promise<EngineResult<T>> {
   throw new Error("Mistral chain exhausted.");
 }
 
-async function tryOpenRouter<T>(prompt: string): Promise<EngineResult<T>> {
+async function tryOpenRouter<T>(prompt: string, limitMs = MODEL_LIMIT_MS): Promise<EngineResult<T>> {
   if (!env.openrouterApiKey) {
     throw new Error("OPENROUTER_API_KEY is not configured.");
   }
@@ -146,6 +160,7 @@ async function tryOpenRouter<T>(prompt: string): Promise<EngineResult<T>> {
     try {
       const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
+        signal: AbortSignal.timeout(limitMs),
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${env.openrouterApiKey}`,
@@ -173,8 +188,22 @@ async function tryOpenRouter<T>(prompt: string): Promise<EngineResult<T>> {
 }
 
 /** Runs a JSON-completion prompt through Gemini -> Mistral -> Groq -> OpenRouter, first one to succeed wins. */
-export function runJsonPrompt<T>(prompt: string): Promise<EngineResult<T>> {
-  return aiLimiter().run(() => runJsonPromptOnce<T>(prompt));
+export function runJsonPrompt<T>(prompt: string, options: { strong?: boolean } = {}): Promise<EngineResult<T>> {
+  return aiLimiter().run(() => (options.strong ? tryGemini<T>(prompt, STRONG_GEMINI, QUICK_LIMIT_MS).catch(() => runJsonPromptOnce<T>(prompt)) : runJsonPromptOnce<T>(prompt)));
+}
+
+/** Asks separate models of several providers the same question at once. Returns every answer that came back (none when all fail). */
+export function runJsonPanel<T>(prompt: string): Promise<EngineResult<T>[]> {
+  return aiLimiter().run(async () => {
+    const replies = await Promise.allSettled([
+      tryGemini<T>(prompt, STRONG_GEMINI, QUICK_LIMIT_MS),
+      tryMistralChain<T>(prompt, QUICK_LIMIT_MS),
+      tryGroqChain<T>(prompt, STRONG_GROQ, QUICK_LIMIT_MS),
+      tryGroqChain<T>(prompt, ["openai/gpt-oss-20b"], QUICK_LIMIT_MS),
+    ]);
+    const answers = replies.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+    return answers.length ? answers : tryOpenRouter<T>(prompt, QUICK_LIMIT_MS).then((r) => [r], () => []);
+  });
 }
 
 async function runJsonPromptOnce<T>(prompt: string): Promise<EngineResult<T>> {

@@ -55,6 +55,15 @@ const PLACEHOLDER = /^[\s\-–—.]*((select|choose|pick|please)\b.*)?$/i;
 /** "Select an option", "--": an entry that means nothing is chosen yet. */
 const isPlaceholder = (o?: HTMLOptionElement | null) => !o || o.value === "" || PLACEHOLDER.test(clean(o.text));
 
+const PHONE = /phone|mobile|contact (number|no\b)|telephone|whats ?app|\bcell\b/i;
+const digitsOf = (s: string) => s.replace(/\D/g, "");
+/** A phone box that shows only its country's code ("+91") is still empty. */
+const onlyDialCode = (value: string, type: string, label: string) => (type === "tel" || PHONE.test(label)) && /^\s*\(?\+/.test(value) && digitsOf(value).length <= 4;
+/** A drop-down built by the page itself (no box to type in): it is opened to see and pick its choices. */
+export const isCustomList = (f: Field) => f.kind === "combobox" && !(f.el instanceof HTMLInputElement) && !f.el.querySelector("input:not([type=hidden])");
+/** "Years of experience" that starts at 0 has not been answered: 0 is what the site put there. */
+const untouchedZero = (el: HTMLElement, value: string, label: string) => /experience/i.test(label) && /^0(\s*(years?|yrs?))?$/i.test(value.trim()) && !el.dataset.cusAnswered;
+
 const isOn = (el: HTMLElement) => (el instanceof HTMLInputElement ? el.checked : el.getAttribute("aria-checked") === "true");
 
 /** A box placed outside the page and out of the keyboard's reach: it is there to catch bots, no person sees or fills it. */
@@ -79,7 +88,7 @@ export function collectFields(root: ParentNode, inDialog: boolean): Field[] {
   for (const el of deepAll<HTMLElement>("input, select, textarea, [role='combobox']:not(input), [role='radiogroup'], [contenteditable='true']", root)) {
     const input = el as HTMLInputElement;
     const type = (input.type || "").toLowerCase();
-    if (/^(hidden|submit|button|image|reset|password)$/.test(type) || input.disabled || (input as HTMLInputElement).readOnly) continue;
+    if (/^(hidden|submit|button|image|reset|password)$/.test(type) || input.disabled || el.getAttribute("aria-disabled") === "true" || (input as HTMLInputElement).readOnly) continue;
     if (type !== "file" && !visible(el)) {
       // Round buttons and tick boxes are often hidden under a styled label: judge them by that label.
       const styled = (type === "radio" || type === "checkbox") && visible(el.closest("label") ?? el.parentElement);
@@ -132,16 +141,20 @@ export function collectFields(root: ParentNode, inDialog: boolean): Field[] {
       const chosen = el.selectedOptions[0];
       const unset = isPlaceholder(chosen);
       const err = errorNear(el);
-      out.push({ id, kind: "select", el, q: { id, label: labelOf(el), type: "select", options, required, current: unset ? "" : clean(chosen.text), error: err || undefined }, needs: unset || !!err });
+      const label = labelOf(el);
+      out.push({ id, kind: "select", el, q: { id, label, type: "select", options, required, current: unset ? "" : clean(chosen.text), error: err || undefined }, needs: unset || !!err || (options.length > 1 && untouchedZero(el, clean(chosen?.text), label)) });
       continue;
     }
     const combo = el.getAttribute("role") === "combobox" || input.getAttribute("aria-autocomplete") === "list" || !!input.list || input.getAttribute("aria-haspopup") === "listbox";
     const err = errorNear(el);
-    const value = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : clean(el.textContent);
+    const typed = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+    const shown = typed ? el.value : clean(el.innerText).replace(/^\u200b$/, "");
+    // "Select your experience" in a drop-down means nothing is chosen yet.
+    const value = !typed && !el.isContentEditable && PLACEHOLDER.test(shown) ? "" : shown;
     const label = labelOf(el);
     const q: Question = { id, label, type: combo ? "combobox" : el instanceof HTMLTextAreaElement || el.isContentEditable ? "textarea" : type === "number" ? "number" : type === "date" ? "date" : "text", required, current: value, error: err || undefined, hint };
     if (input.list) q.options = [...input.list.options].map((o) => o.value).slice(0, 40);
-    out.push({ id, kind: combo ? "combobox" : "text", el, q, needs: !clean(value) || !!err });
+    out.push({ id, kind: combo ? "combobox" : "text", el, q, needs: !clean(value) || !!err || onlyDialCode(value, type, label) || untouchedZero(el, value, label) });
   }
   return out;
 }
@@ -149,18 +162,21 @@ export function collectFields(root: ParentNode, inDialog: boolean): Field[] {
 /* ── obvious answers, typed from the candidate's details with no AI ───── */
 
 export function quickAnswer(f: Field, c: Candidate, hasCountryCode: boolean): string | null {
-  if (f.kind !== "text" || f.q.type === "textarea" || f.q.error) return null;
-  const l = f.q.label.toLowerCase();
   const typed = ((f.el as HTMLInputElement).type || "").toLowerCase();
+  const dialCode = onlyDialCode(f.q.current ?? "", typed, f.q.label) ? digitsOf(f.q.current ?? "") : "";
+  if (f.kind !== "text" || f.q.type === "textarea" || (f.q.error && !dialCode)) return null;
+  const l = f.q.label.toLowerCase();
   // Someone else's details, or a question that only mentions one of these words.
   if (/reference|referr|referee|manager|supervisor|emergency|guardian|parent|spouse|next of kin|\bext(ension)?\b|birth|relocat|\bhear\b|\bheard\b|\b(company|employer|school|college|university)('s)? (name|phone|e-?mail)/.test(l)) return null;
   if (/(company|employer|job|school|college)/.test(l) && !/e-?mail|phone|name/.test(l)) return null;
   if (/first name|given name|forename/.test(l)) return c.firstName ?? null;
   if (/last name|surname|family name/.test(l)) return c.lastName ?? null;
   if (typed === "email" || /e-?mail/.test(l)) return c.email ?? null;
-  if (typed === "tel" || /phone|mobile|contact number|telephone/.test(l)) {
+  if (typed === "tel" || PHONE.test(l)) {
     if (!c.phone) return null;
-    const digits = c.phone.replace(/\D/g, "");
+    const digits = digitsOf(c.phone);
+    // The box already holds a country's code: the number goes after it, unless the candidate's number has its own.
+    if (dialCode) return c.phone.trim().startsWith("+") || (digits.length > 10 && digits.startsWith(dialCode)) ? `+${digits}` : `+${dialCode}${digits.replace(/^0+/, "")}`;
     const max = f.q.hint?.maxLength;
     if (max && max < digits.length) return digits.slice(-max);
     return hasCountryCode && digits.length > 10 ? digits.slice(-10) : c.phone;
@@ -209,10 +225,40 @@ export const figureFor = (f: Field, value: string): string => {
   return plain(value, f.q.label) ?? value;
 };
 
+const LIST_OPTIONS = '[role="option"], [role="menuitemradio"]';
+async function openList(el: HTMLElement): Promise<HTMLElement[]> {
+  const seen = new Set(deepAll<HTMLElement>(LIST_OPTIONS).filter(visible));
+  press(el);
+  return (await waitFor(() => {
+    const now = deepAll<HTMLElement>(LIST_OPTIONS).filter((o) => visible(o) && !seen.has(o));
+    return now.length ? now : null;
+  }, 2_000, 150)) ?? [];
+}
+function closeList(el: HTMLElement) {
+  for (const at of new Set([document.activeElement ?? el, el])) at.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+}
+/** Opens the page's own drop-downs once to read their choices, so the AI picks from what is really there. */
+export async function readLists(fields: Field[]) {
+  for (const f of fields) {
+    if (!isCustomList(f) || f.q.options?.length) continue;
+    const texts = (await openList(f.el)).map((o) => clean(o.innerText)).filter((t) => !PLACEHOLDER.test(t));
+    closeList(f.el);
+    await sleep(350);
+    if (texts.length) f.q.options = texts.slice(0, 60);
+  }
+}
+
 /** Types into a search-as-you-type box and picks the suggestion that matches. False when none does: an unrelated one is never picked. */
 async function fillCombobox(el: HTMLElement, value: string): Promise<boolean> {
   const input = (el instanceof HTMLInputElement ? el : el.querySelector<HTMLInputElement>("input")) ?? null;
-  if (!input) return false;
+  if (!input) {
+    const options = await openList(el);
+    const choice = bestOption(options.map((o) => ({ o, text: clean(o.innerText) })).filter((o) => !PLACEHOLDER.test(o.text)), value);
+    if (choice) press(choice.o);
+    else closeList(el);
+    await sleep(350);
+    return !!choice;
+  }
   press(input);
   setNative(input, value);
   const list = await waitFor(() => {
@@ -291,6 +337,7 @@ export async function applyAnswers(fields: Field[], answers: Answer[], resume: F
           // A date or number box silently drops a value in the wrong shape.
           if (clean((f.el as HTMLInputElement).value ?? f.el.textContent)) changed.push(`${f.q.label.slice(0, 40)}: ${value.slice(0, 30)}`);
         }
+        if (f.kind !== "combobox" || changed.at(-1)?.startsWith(f.q.label.slice(0, 40))) f.el.dataset.cusAnswered = "1";
       }
     } catch {
       /* one stubborn control does not stop the rest */

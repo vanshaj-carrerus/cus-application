@@ -1,13 +1,17 @@
 "use client";
 
 import { useEffect, useState, useCallback, Suspense } from "react";
-import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { confirmAction, toast } from "@/components/ui/feedback";
+import { NativeSelect } from "@/components/ui/native-select";
+import { EmptyState, Page, PageHeader, Row, RowLink, RowList } from "@/components/ui/page";
+import { ScoreRing } from "@/components/ui/score-ring";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Trash2 } from "lucide-react";
+import { FileText, Trash2 } from "lucide-react";
+import { statusLabel } from "@/lib/status-label";
+import { cn } from "@/lib/utils";
 import { APPLICATION_STATUSES } from "@/lib/models/enums";
 
 interface ApplicationRow {
@@ -92,6 +96,8 @@ function ApplicationsPageInner() {
   const [applications, setApplications] = useState<ApplicationRow[]>([]);
   const [candidates, setCandidates] = useState<CandidateOption[]>([]);
   const [loading, setLoading] = useState(true);
+  /** Which status is shown; "" is all of them. */
+  const [stage, setStage] = useState("");
   const [sortBy, setSortBy] = useState<SortOption>("updated_desc");
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
@@ -116,18 +122,17 @@ function ApplicationsPageInner() {
       .then((d) => setCandidates(d.candidates ?? []));
   }, []);
 
-  async function handleDelete(e: React.MouseEvent, applicationId: string) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (!confirm("Delete this application? This cannot be undone.")) return;
+  async function handleDelete(applicationId: string) {
+    if (!(await confirmAction({ title: "Delete this application?", text: "This cannot be undone.", action: "Delete application", destructive: true }))) return;
     setDeletingId(applicationId);
     try {
       const res = await fetch(`/api/applications/${applicationId}`, { method: "DELETE" });
       if (res.ok) {
         setApplications((list) => list.filter((a) => a._id !== applicationId));
+        toast.success("Application deleted.");
       } else {
         const data = await res.json().catch(() => ({}));
-        alert(data.error ?? "Failed to delete application");
+        toast.error(data.error ?? "The application couldn't be deleted.");
       }
     } finally {
       setDeletingId(null);
@@ -149,114 +154,126 @@ function ApplicationsPageInner() {
 
   const selectedCandidate = candidates.find((c) => c._id === candidateId);
 
-  return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-4">
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
-        <h1 className="text-xl font-semibold text-slate-900">Applications</h1>
-        <div className="flex gap-2">
-          <select
-            className="h-9 min-w-55 rounded-md border border-slate-200 px-2 text-sm"
-            value={candidateId}
-            onChange={(e) => selectCandidate(e.target.value)}
-          >
-            <option value="">All candidates</option>
-            {candidates.map((c) => (
-              <option key={c._id} value={c._id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-          <select
-            className="h-9 min-w-55 rounded-md border border-slate-200 px-2 text-sm"
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as SortOption)}
-          >
-            {(Object.keys(SORT_LABELS) as SortOption[]).map((key) => (
-              <option key={key} value={key}>
-                {SORT_LABELS[key]}
-              </option>
-            ))}
-          </select>
-        </div>
-      </div>
+  // A stage that has just been emptied (its last application deleted) falls back to all.
+  const shownStage = grouped.some((g) => g.status === stage) ? stage : "";
+  const shown = shownStage ? grouped.filter((g) => g.status === shownStage) : grouped;
 
-      {selectedCandidate && (
-        <p className="text-sm text-slate-500">
-          Showing applications for <span className="font-medium text-slate-700">{selectedCandidate.name}</span> ·{" "}
-          <button className="underline" onClick={() => selectCandidate("")}>
-            clear filter
-          </button>
-        </p>
-      )}
+  return (
+    <Page>
+      <PageHeader
+        title="Applications"
+        description={
+          selectedCandidate ? (
+            <>
+              Showing applications for <span className="font-medium text-slate-700">{selectedCandidate.name}</span>.{" "}
+              <button className="font-medium text-brand-600 underline-offset-2 hover:underline" onClick={() => selectCandidate("")}>
+                Show everyone
+              </button>
+            </>
+          ) : (
+            "Every application, from matching through to an offer."
+          )
+        }
+        actions={
+          <>
+            <NativeSelect aria-label="Candidate" className="min-w-44 flex-1 md:flex-none" value={candidateId} onChange={(e) => selectCandidate(e.target.value)}>
+              <option value="">All candidates</option>
+              {candidates.map((c) => (
+                <option key={c._id} value={c._id}>
+                  {c.name}
+                </option>
+              ))}
+            </NativeSelect>
+            <NativeSelect aria-label="Sort by" className="min-w-44 flex-1 md:flex-none" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortOption)}>
+              {(Object.keys(SORT_LABELS) as SortOption[]).map((key) => (
+                <option key={key} value={key}>
+                  {SORT_LABELS[key]}
+                </option>
+              ))}
+            </NativeSelect>
+          </>
+        }
+      />
 
       {loading ? (
-        <Skeleton className="h-64 w-full" />
+        <Skeleton className="h-96 w-full" />
       ) : applications.length === 0 ? (
-        <Card>
-          <CardContent className="p-8 text-center text-sm text-slate-500">
-            {candidateId
-              ? "No applications yet for this candidate. Run auto-apply ingestion from their profile, or create one manually."
-              : "No applications yet. Run auto-apply ingestion from a candidate's profile, or create one from a match."}
-          </CardContent>
-        </Card>
+        <EmptyState icon={FileText} title={candidateId ? "No applications for this candidate yet" : "No applications yet"}>
+          Find jobs from a candidate&apos;s profile or the apply queue, and each application shows up here.
+        </EmptyState>
       ) : (
-        <div className="flex flex-col gap-6">
-          {grouped.map((g) => (
-            <div key={g.status}>
+        <>
+          <div role="group" aria-label="Filter by status" className="-mx-4 flex gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] md:mx-0 md:flex-wrap md:px-0">
+            {[{ status: "", items: applications }, ...grouped].map((g) => {
+              const on = g.status === shownStage;
+              return (
+                <button
+                  key={g.status}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => setStage(g.status)}
+                  className={cn(
+                    "flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-sm font-medium transition-colors",
+                    on ? "border-brand-600 bg-brand-600 text-white" : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900"
+                  )}
+                >
+                  {g.status ? statusLabel(g.status) : "All"}
+                  <span className={cn("text-xs tabular-nums", on ? "text-brand-100" : "text-slate-400")}>{g.items.length}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {shown.map((g) => (
+            <section key={g.status} aria-label={statusLabel(g.status)}>
               <div className="mb-2 flex items-center gap-2">
-                <Badge variant={STATUS_VARIANT[g.status] ?? "secondary"}>{g.status.replace(/_/g, " ")}</Badge>
-                <span className="text-xs text-slate-400">{g.items.length}</span>
+                <Badge variant={STATUS_VARIANT[g.status] ?? "secondary"}>{statusLabel(g.status)}</Badge>
+                <span className="text-xs tabular-nums text-slate-500">{g.items.length}</span>
               </div>
-              <div className="grid gap-2">
+              <RowList>
                 {g.items.map((a) => (
-                  <Link key={a._id} href={`/applications/${a._id}`}>
-                    <Card className="hover:shadow-md">
-                      <CardContent className="flex items-center justify-between p-3">
-                        <div className="text-sm">
-                          <div>
-                            <span className="font-medium text-slate-900">{a.candidateId?.name ?? "Unknown candidate"}</span>
-                            <span className="text-slate-400"> → </span>
-                            <span className="text-slate-700">
-                              {a.jobId?.title} {a.jobId?.company && `@ ${a.jobId.company}`}
-                            </span>
-                          </div>
-                          <div className="text-xs text-slate-400">
-                            {a.appliedAt
-                              ? `Applied ${new Date(a.appliedAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}`
-                              : `Updated ${new Date(a.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}`}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          {a.automationStatus && a.automationStatus !== "NOT_QUEUED" && (
-                            <Badge variant={AUTOMATION_VARIANT[a.automationStatus] ?? "secondary"}>{a.automationStatus.replace(/_/g, " ")}</Badge>
-                          )}
-                          {a.matchScore != null && <Badge variant="info">{a.matchScore}% match</Badge>}
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7 text-slate-400 hover:text-red-600"
-                            disabled={deletingId === a._id}
-                            onClick={(e) => handleDelete(e, a._id)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  </Link>
+                  <Row key={a._id}>
+                    {a.matchScore != null ? <ScoreRing score={a.matchScore} size={40} /> : <span className="grid size-10 shrink-0 place-items-center rounded-full border-[3px] border-slate-100 text-slate-400" title="No match score">–</span>}
+                    <div className="min-w-0 flex-1">
+                      <RowLink href={`/applications/${a._id}`}>{a.candidateId?.name ?? "Unknown candidate"}</RowLink>
+                      <p className="truncate text-sm text-slate-500">
+                        {a.jobId?.title}
+                        {a.jobId?.company && ` at ${a.jobId.company}`}
+                      </p>
+                    </div>
+                    {a.automationStatus && a.automationStatus !== "NOT_QUEUED" && (
+                      <Badge variant={AUTOMATION_VARIANT[a.automationStatus] ?? "secondary"} className="hidden sm:inline-flex">
+                        {statusLabel(a.automationStatus)}
+                      </Badge>
+                    )}
+                    <span className="hidden w-36 shrink-0 text-right text-sm tabular-nums text-slate-500 md:block">
+                      {a.appliedAt ? "Applied" : "Updated"} {new Date(a.appliedAt ?? a.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="relative z-10 size-8 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                      disabled={deletingId === a._id}
+                      onClick={() => handleDelete(a._id)}
+                      aria-label={`Delete ${a.candidateId?.name ?? "this"} application`}
+                      title="Delete"
+                    >
+                      <Trash2 />
+                    </Button>
+                  </Row>
                 ))}
-              </div>
-            </div>
+              </RowList>
+            </section>
           ))}
-        </div>
+        </>
       )}
-    </div>
+    </Page>
   );
 }
 
 export default function ApplicationsPage() {
   return (
-    <Suspense fallback={<Skeleton className="h-64 w-full max-w-6xl" />}>
+    <Suspense fallback={<Skeleton className="mx-auto h-96 w-full max-w-6xl" />}>
       <ApplicationsPageInner />
     </Suspense>
   );

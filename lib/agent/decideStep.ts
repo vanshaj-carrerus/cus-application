@@ -74,9 +74,14 @@ GOAL: submit a job application for "${input.job?.title ?? "this job"}"${input.jo
 WHAT TO DO
 - On a job page: click the button that starts applying ("Easy Apply", "Apply", "Apply now", "Apply on company site"...). Prefer the page's own apply button over saved/share/alert buttons.
 - On an application form: fill what is empty or wrong, then click the button that goes on (Next, Continue, Review, Submit application). When a step is blocked by an error, fix the field the error names.
-- On a company's careers page that lists many jobs, find the job titled like the goal and open it; when a site wants an account, see SIGN-IN below.
+- ONLY THE GOAL JOB. Never open, fill in or submit an application for any other job, however similar the work or however good the candidate is for it. An internship is not the regular job, and another technology is another job ("DotNet Intern" is NOT "Full Stack Developer").
+- On a company's careers page that lists many jobs, each job card has its own "Apply": use the one in the card titled like the goal. If the goal is not shown, look for it (search box, filters, "View all openings", next page). If the site does not have it, answer "give_up" and name the jobs it does have. If a form or pop-up says it is for another job ("Apply for ..."), close it and do not fill it in.
+- A "Contact us" / enquiry / newsletter form is not an application: leave it alone.
+- When a site wants an account, see SIGN-IN below.
 - Cookie banners and pop-ups that block the page: close or accept them first.
-- status "done": the page says the application was submitted/received (e.g. "Thank you for applying", "application submitted"). status "already_applied": the page says this job was already applied for. status "not_available": the job is closed, expired or removed. status "needs_human": ONLY a CAPTCHA / "verify you are human" / image puzzle, an SMS code sent to a phone, or a sign-in that already failed with the saved login. A sign-in or sign-up wall is NOT needs_human: the bot handles it, see SIGN-IN. status "email_apply": the posting has NO online application (no Apply button, no form, no link to one) and only says to send a resume / CV / application to an email address: put that address in "to". The bot then writes and sends the email from the candidate's Gmail with the resume attached, so use this INSTEAD of give_up whenever such an address is on the page. status "give_up": the page is not an application and no way to one exists. Otherwise "continue" with the actions.
+- status "done": the page says the application was submitted/received (e.g. "Thank you for applying", "application submitted"). status "already_applied": the page says, in its own words, that THIS candidate already applied for THIS job. status "not_available": the page says, in its own words, that THIS job is closed, expired or removed.
+- BEING SENT TO THE COMPANY'S SITE IS NOT APPLYING. A portal's page that says "you were redirected to the company's website", "Apply Confirmation" or "complete your application on the company site" means NOTHING has been sent yet and the job is open: never "done", "already_applied" or "not_available". Go to the company's site (a link on the page, or the job's own page and its "Apply on company site" again).
+- Never guess an ending. An empty or odd page, a list of other jobs, or an error is not proof that a job is closed. status "needs_human": ONLY a CAPTCHA / "verify you are human" / image puzzle, an SMS code sent to a phone, or a sign-in that already failed with the saved login. A sign-in or sign-up wall is NOT needs_human: the bot handles it, see SIGN-IN. status "email_apply": the posting has NO online application (no Apply button, no form, no link to one) and only says to send a resume / CV / application to an email address: put that address in "to". The bot then writes and sends the email from the candidate's Gmail with the resume attached, so use this INSTEAD of give_up whenever such an address is on the page. status "give_up": ONLY when no route to an application is left on this page (no apply button, no link to the employer's careers site, no address to apply to). Give up is never the first answer: try another button, a link, another section or an address first. The bot reopens the job's own page and scans again before it stops. Otherwise "continue" with the actions.
 - Never click "Delete", "Withdraw", "Sign out", "Report", "Save job" or "Share". Never submit a form that is not a job application.
 
 SIGN-IN (the bot has the candidate's email inbox and keeps one login per site; you never see or invent a password)
@@ -94,14 +99,15 @@ PAGE
 url: ${snap.url}
 title: ${snap.title}
 ${snap.dialog ? "(a pop-up window is open on top of the page; only its elements are listed)\n" : ""}visible text:
-${snap.text.slice(0, 3500)}
+${snap.text.length > 9000 ? `${snap.text.slice(0, 6500)}\n[...]\n${snap.text.slice(-2500)}` : snap.text}
 
 ELEMENTS
-${JSON.stringify(snap.elements.slice(0, 140))}
+${JSON.stringify(snap.elements.slice(0, 220))}
 
 Return JSON only: {"status":"continue|done|already_applied|not_available|needs_human|give_up|email_apply","reason":"one short sentence","to":"address, only for email_apply","actions":[{"op":"click","i":N},{"op":"type","i":N,"value":"..."},{"op":"select","i":N,"value":"option text"},{"op":"check","i":N,"checked":true},{"op":"upload_resume","i":N},{"op":"goto","url":"https://..."},{"op":"email_link"},{"op":"scroll"},{"op":"wait"}]}`;
 
-  const ask = () => runJsonPrompt<{ status?: string; reason?: string; to?: string; actions?: Array<Record<string, unknown>> }>(prompt);
+  // Once the ordinary look at the page did not get the job on, the stronger model takes over.
+  const ask = () => runJsonPrompt<{ status?: string; reason?: string; to?: string; actions?: Array<Record<string, unknown>> }>(prompt, { strong: !!input.hint });
   const { data } = await ask().catch(() => ask());
   const status = (STATUSES as readonly string[]).includes(String(data?.status)) ? (data!.status as AgentStep["status"]) : "continue";
   const valid = new Set(snap.elements.map((e) => e.i));

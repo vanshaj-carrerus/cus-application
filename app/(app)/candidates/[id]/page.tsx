@@ -7,8 +7,15 @@ import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Sparkles, Trash2 } from "lucide-react";
+import { Avatar } from "@/components/ui/avatar";
+import { confirmAction, toast } from "@/components/ui/feedback";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { NativeSelect } from "@/components/ui/native-select";
+import { Page, PageHeader } from "@/components/ui/page";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { FileText, KeyRound, ListChecks, MoreHorizontal, Pencil, Sparkles, Trash2 } from "lucide-react";
 import Link from "next/link";
+import { statusLabel } from "@/lib/status-label";
 import { JOB_BOARDS } from "@/lib/models/enums";
 import { ApplicationDetailsCard } from "@/components/shared/application-details-card";
 import { SavedAnswersPanel } from "@/components/shared/saved-answers-panel";
@@ -108,6 +115,9 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
   const router = useRouter();
   const [candidate, setCandidate] = useState<CandidateDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  /** Goes up with every reload, so the panels that keep their own copy of the candidate start again from the saved data. */
+  const [version, setVersion] = useState(0);
+  const [tab, setTab] = useState("overview");
   const [analyzing, setAnalyzing] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
@@ -174,6 +184,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
       });
     }
     setLoading(false);
+    setVersion((v) => v + 1);
   }, [id]);
 
   useEffect(() => {
@@ -184,7 +195,12 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
   async function handleAnalyze() {
     setAnalyzing(true);
     try {
-      await fetch(`/api/candidates/${id}/analyze`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      const res = await fetch(`/api/candidates/${id}/analyze`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        toast.error(data.error ?? "The analysis didn't finish. Try again in a minute.");
+        return;
+      }
       await load();
     } finally {
       setAnalyzing(false);
@@ -213,7 +229,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
   async function saveEdit() {
     setSavingEdit(true);
     try {
-      await fetch(`/api/candidates/${id}`, {
+      const res = await fetch(`/api/candidates/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -234,7 +250,13 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
           education: editEducation.filter((e) => e.institution?.trim()).map((e) => ({ ...e, institution: e.institution.trim() })),
         }),
       });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        toast.error(data.error ?? "The changes couldn't be saved.");
+        return;
+      }
       setEditing(false);
+      toast.success("Changes saved.");
       await load();
     } finally {
       setSavingEdit(false);
@@ -302,19 +324,23 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
 
   async function handleDelete() {
     if (
-      !confirm(
-        "Delete this candidate? This also deletes their applications, resumes, auto-apply profile, and portal login. This cannot be undone."
-      )
+      !(await confirmAction({
+        title: `Delete ${candidate?.name ?? "this candidate"}?`,
+        text: "This also deletes their applications, resumes, auto-apply profile and portal login. This cannot be undone.",
+        action: "Delete candidate",
+        destructive: true,
+      }))
     )
       return;
     setDeleting(true);
     try {
       const res = await fetch(`/api/candidates/${id}`, { method: "DELETE" });
       if (res.ok) {
+        toast.success("Candidate deleted.");
         router.push("/candidates");
       } else {
         const data = await res.json().catch(() => ({}));
-        alert(data.error ?? "Failed to delete candidate");
+        toast.error(data.error ?? "The candidate couldn't be deleted.");
       }
     } finally {
       setDeleting(false);
@@ -360,50 +386,73 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
     }
   }
 
-  if (loading) return <Skeleton className="h-96 w-full max-w-4xl" />;
+  if (loading && !candidate) return <Skeleton className="mx-auto h-96 w-full max-w-6xl" />;
   if (!candidate) return <p className="text-sm text-slate-500">Candidate not found.</p>;
 
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-4">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900">{candidate.name}</h1>
-          <p className="text-sm text-slate-500">
-            {candidate.email} {candidate.location && `· ${candidate.location}`} {candidate.phone && `· ${candidate.phone}`}
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button asChild>
-            <Link href={`/apply-queue?candidateId=${id}`}>Apply queue</Link>
-          </Button>
-          <Button asChild variant="secondary">
-            <Link href={`/applications?candidateId=${id}`}>View Applications</Link>
-          </Button>
-          <Button variant="secondary" onClick={editing ? () => setEditing(false) : startEdit}>
-            {editing ? "Cancel" : "Edit Details"}
-          </Button>
-          <Button variant="secondary" onClick={showPortalPanel ? () => setShowPortalPanel(false) : openPortalPanel}>
-            {showPortalPanel ? "Cancel" : "Grant Portal Access"}
-          </Button>
-          <Button onClick={handleAnalyze} disabled={analyzing}>
-            <Sparkles className={analyzing ? "animate-pulse" : ""} />
-            {analyzing ? "Analyzing…" : candidate.aiProfile ? "Re-analyze with AI" : "Analyze with AI"}
-          </Button>
-          <Button variant="destructive" onClick={handleDelete} disabled={deleting}>
-            <Trash2 />
-            {deleting ? "Deleting…" : "Delete"}
-          </Button>
-        </div>
-      </div>
-
-      <AssigneesCard candidateId={id} candidateName={candidate.name} />
-
-      <CandidateApplyPanel candidateId={id} />
+    <Page>
+      <PageHeader
+        back={{ href: "/candidates", label: "Candidates" }}
+        title={
+          <span className="flex items-center gap-3">
+            <Avatar name={candidate.name} className="size-11 font-sans text-sm tracking-normal" />
+            {candidate.name}
+          </span>
+        }
+        description={[candidate.email, candidate.location, candidate.phone].filter(Boolean).join(" · ")}
+        actions={
+          <>
+            <Button variant="outline" onClick={handleAnalyze} disabled={analyzing}>
+              <Sparkles className={analyzing ? "animate-pulse" : ""} />
+              {analyzing ? "Analyzing…" : candidate.aiProfile ? "Re-analyze" : "Analyze with AI"}
+            </Button>
+            <Button asChild>
+              <Link href={`/apply-queue?candidateId=${id}`}>
+                <ListChecks /> Apply queue
+              </Link>
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="icon" aria-label="More actions">
+                  <MoreHorizontal />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  onSelect={() => {
+                    setTab("overview");
+                    startEdit();
+                  }}
+                >
+                  <Pencil /> Edit details
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild>
+                  <Link href={`/applications?candidateId=${id}`}>
+                    <FileText /> View applications
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void openPortalPanel()}>
+                  <KeyRound /> Portal access
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem destructive disabled={deleting} onSelect={() => void handleDelete()}>
+                  <Trash2 /> {deleting ? "Deleting…" : "Delete candidate"}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        }
+      />
 
       {showPortalPanel && (
         <Card>
           <CardHeader>
-            <CardTitle>Portal Access</CardTitle>
+            <div className="flex items-center justify-between gap-3">
+              <CardTitle>Portal access</CardTitle>
+              <Button variant="ghost" size="sm" onClick={() => setShowPortalPanel(false)}>
+                Close
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             {loadingPortalStatus && <p className="text-sm text-slate-500">Checking current access…</p>}
@@ -423,7 +472,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
                 </p>
                 {!showPortalForm && (
                   <Button variant="outline" size="sm" className="mt-2" onClick={() => setShowPortalForm(true)}>
-                    Reset / Create New Credentials
+                    Reset credentials
                   </Button>
                 )}
               </div>
@@ -462,7 +511,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
                     </Button>
                   )}
                   <Button type="submit" disabled={grantingAccess}>
-                    {grantingAccess ? "Saving…" : portalStatus?.exists ? "Reset Credentials" : "Grant Access"}
+                    {grantingAccess ? "Saving…" : portalStatus?.exists ? "Reset credentials" : "Grant access"}
                   </Button>
                 </div>
               </form>
@@ -474,7 +523,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
       {portalCreds && (
         <Card className="border-emerald-200 bg-emerald-50">
           <CardHeader>
-            <CardTitle className="text-emerald-800">Portal Access Granted</CardTitle>
+            <CardTitle className="text-emerald-800">Portal access granted</CardTitle>
           </CardHeader>
           <CardContent className="text-sm text-emerald-800">
             <p>Share these login details with the candidate — the password is shown only once and cannot be retrieved again (granting access again sets a new one).</p>
@@ -487,10 +536,19 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
         </Card>
       )}
 
+      {/* All tabs stay mounted, so switching never loses something half typed. */}
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList>
+          <TabsTrigger value="overview">Overview</TabsTrigger>
+          <TabsTrigger value="details">Application details</TabsTrigger>
+          <TabsTrigger value="search">Saved search</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="overview" forceMount className="mt-5 flex flex-col gap-5 data-[state=inactive]:hidden">
       {editing && (
-        <Card>
+        <Card className="animate-rise">
           <CardHeader>
-            <CardTitle>Edit Candidate Details</CardTitle>
+            <CardTitle>Edit details</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <div className="grid grid-cols-2 gap-3">
@@ -604,18 +662,26 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
               })}
             </div>
             <div className="flex justify-end gap-2 pt-2">
+              <Button variant="outline" onClick={() => setEditing(false)} disabled={savingEdit}>
+                Cancel
+              </Button>
               <Button onClick={saveEdit} disabled={savingEdit}>
-                {savingEdit ? "Saving…" : "Save Changes"}
+                {savingEdit ? "Saving…" : "Save changes"}
               </Button>
             </div>
           </CardContent>
         </Card>
       )}
 
+          <AssigneesCard candidateId={id} candidateName={candidate.name} />
+          <CandidateApplyPanel candidateId={id} />
+
+          <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+            <div className="flex flex-col gap-5">
       {candidate.aiProfile && (
         <Card>
           <CardHeader>
-            <CardTitle>Candidate Intelligence</CardTitle>
+            <CardTitle>AI profile</CardTitle>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <div>
@@ -634,7 +700,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
                 </div>
               </div>
             )}
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid gap-4 sm:grid-cols-2">
               {!!candidate.aiProfile.strengths?.length && (
                 <div>
                   <div className="text-xs font-medium text-slate-500">Strengths</div>
@@ -662,6 +728,31 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
 
       <Card>
         <CardHeader>
+          <CardTitle>Experience</CardTitle>
+        </CardHeader>
+        <CardContent>
+          {candidate.experience.length === 0 && <p className="text-sm text-slate-500">None yet. Choose Edit details to add experience.</p>}
+          <ol>
+            {candidate.experience.map((e, i) => (
+              <li key={i} className="relative flex gap-3 pb-5 last:pb-0 [&:not(:last-child)]:before:absolute [&:not(:last-child)]:before:bottom-0 [&:not(:last-child)]:before:left-[0.3125rem] [&:not(:last-child)]:before:top-4 [&:not(:last-child)]:before:w-px [&:not(:last-child)]:before:bg-slate-200">
+                <span className={`mt-1.5 size-[0.6875rem] shrink-0 rounded-full border-2 ${e.isCurrent ? "border-brand-600 bg-brand-600" : "border-slate-300 bg-white"}`} />
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-slate-900">{e.title}</div>
+                  <div className="text-sm text-slate-500">
+                    {e.company}
+                    {(e.startDate || e.endDate || e.isCurrent) && ` · ${e.startDate ?? ""} – ${e.isCurrent ? "Present" : (e.endDate ?? "")}`}
+                  </div>
+                  {e.description && <p className="mt-1.5 whitespace-pre-line text-sm leading-relaxed text-slate-600">{e.description}</p>}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </CardContent>
+      </Card>
+            </div>
+            <div className="flex flex-col gap-5">
+      <Card>
+        <CardHeader>
           <CardTitle>Skills</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-1.5">
@@ -675,52 +766,35 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
 
       <Card>
         <CardHeader>
-          <CardTitle>Experience</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          {candidate.experience.length === 0 && <p className="text-sm text-slate-500">None yet. Use Edit Details to add experience.</p>}
-          {candidate.experience.map((e, i) => (
-            <div key={i}>
-              <div className="text-sm font-medium text-slate-900">
-                {e.title} · {e.company}
-                {(e.startDate || e.endDate || e.isCurrent) && (
-                  <span className="ml-2 text-xs font-normal text-slate-500">
-                    {e.startDate} – {e.isCurrent ? "Present" : e.endDate}
-                  </span>
-                )}
-              </div>
-              {e.description && <p className="text-xs text-slate-500">{e.description}</p>}
-            </div>
-          ))}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
           <CardTitle>Education</CardTitle>
         </CardHeader>
-        <CardContent className="flex flex-col gap-2">
-          {candidate.education.length === 0 && <p className="text-sm text-slate-500">None yet. Use Edit Details to add education.</p>}
+        <CardContent className="flex flex-col gap-3">
+          {candidate.education.length === 0 && <p className="text-sm text-slate-500">None yet. Choose Edit details to add education.</p>}
           {candidate.education.map((e, i) => (
-            <div key={i} className="text-sm text-slate-700">
-              {e.degree} {e.field} — {e.institution}
-              {(e.startDate || e.endDate) && (
-                <span className="ml-2 text-xs text-slate-500">
-                  {e.startDate} – {e.endDate}
-                </span>
-              )}
+            <div key={i} className="text-sm">
+              <div className="font-medium text-slate-900">{[e.degree, e.field].filter(Boolean).join(" ") || e.institution}</div>
+              <div className="text-slate-500">
+                {[(e.degree || e.field) && e.institution, (e.startDate || e.endDate) && `${e.startDate ?? ""} – ${e.endDate ?? ""}`].filter(Boolean).join(" · ")}
+              </div>
             </div>
           ))}
         </CardContent>
       </Card>
+            </div>
+          </div>
+        </TabsContent>
 
-      <ApplicationDetailsCard endpoint={`/api/candidates/${id}`} audience="staff" />
+        <TabsContent value="details" forceMount className="mt-5 flex flex-col gap-5 data-[state=inactive]:hidden">
+      <ApplicationDetailsCard key={`details-${version}`} endpoint={`/api/candidates/${id}`} audience="staff" />
 
-      <SavedAnswersPanel baseUrl={`/api/candidates/${id}/answers`} audience="staff" />
+      <SavedAnswersPanel key={`answers-${version}`} baseUrl={`/api/candidates/${id}/answers`} audience="staff" />
+        </TabsContent>
+
+        <TabsContent value="search" forceMount className="mt-5 data-[state=inactive]:hidden">
 
       <Card>
         <CardHeader>
-          <CardTitle>Saved search (optional, for repeat runs)</CardTitle>
+          <CardTitle>Saved search for repeat runs</CardTitle>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           <label className="flex items-center gap-2 text-sm text-slate-700">
@@ -773,7 +847,7 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
               {JOB_BOARDS.map((board) => (
                 <label key={board} className="flex items-center gap-1.5 text-xs text-slate-700">
                   <input type="checkbox" checked={profile.boards.includes(board)} onChange={() => toggleBoard(board)} />
-                  {board}
+                  {statusLabel(board)}
                 </label>
               ))}
             </div>
@@ -782,24 +856,25 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
           <div className="grid grid-cols-1 gap-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">Mode</label>
-              <select
-                className="h-9 w-full rounded-md border border-slate-200 px-2 text-sm"
+              <NativeSelect
+                aria-label="Mode"
+                className="w-full"
                 value={profile.mode}
                 onChange={(e) => setProfile((p) => ({ ...p, mode: e.target.value as "AUTO" | "REVIEW_FIRST" }))}
               >
                 <option value="REVIEW_FIRST">Review first (recruiter approves)</option>
                 <option value="AUTO">Fully automatic</option>
-              </select>
+              </NativeSelect>
             </div>
           </div>
 
           <div className="flex items-center justify-between gap-2 pt-2">
             <div className="flex gap-2">
               <Button onClick={saveProfile} disabled={savingProfile}>
-                {savingProfile ? "Saving…" : "Save Auto-Apply Settings"}
+                {savingProfile ? "Saving…" : "Save search"}
               </Button>
               <Button variant="secondary" onClick={runIngestionNow} disabled={ingesting || !profileId}>
-                {ingesting ? "Finding jobs and preparing documents…" : "Run Ingestion Now"}
+                {ingesting ? "Finding jobs and preparing documents…" : "Find jobs now"}
               </Button>
             </div>
           </div>
@@ -809,6 +884,8 @@ export default function CandidateDetailPage({ params }: { params: Promise<{ id: 
           )}
         </CardContent>
       </Card>
-    </div>
+        </TabsContent>
+      </Tabs>
+    </Page>
   );
 }

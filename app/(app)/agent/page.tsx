@@ -1,8 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { UserSearch } from "lucide-react";
+import { NativeSelect } from "@/components/ui/native-select";
 import { AgentPanel } from "@/components/shared/agent-panel";
 import { Skeleton } from "@/components/ui/skeleton";
+import { EmptyState, Page, PageHeader } from "@/components/ui/page";
 
 interface CandidateRow {
   _id: string;
@@ -23,15 +26,14 @@ export default function AgentPage() {
   }, []);
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-4">
-      <div>
-        <h1 className="text-xl font-semibold text-slate-900">Auto-apply agent</h1>
-        <p className="text-sm text-slate-500">One extension that finds, shortlists and applies to jobs on any portal or company site, using the candidate&rsquo;s profile and the AI.</p>
-      </div>
+    <Page>
+      <PageHeader title="Auto-apply agent" description={<>One extension that finds, shortlists and applies to jobs on any portal or company site, using the candidate&rsquo;s profile and the AI.</>} />
       {loading ? (
         <Skeleton className="h-9 w-72" />
       ) : (
-        <select className="h-9 w-full max-w-sm rounded-md border border-slate-200 bg-white px-3 text-sm shadow-sm" value={candidateId} onChange={(e) => setCandidateId(e.target.value)}>
+        <NativeSelect
+          aria-label="Candidate"
+          className="h-10 w-full max-w-sm" value={candidateId} onChange={(e) => setCandidateId(e.target.value)}>
           <option value="">Select a candidate…</option>
           {candidates.map((c) => (
             <option key={c._id} value={c._id}>
@@ -39,9 +41,9 @@ export default function AgentPage() {
               {c.email ? ` — ${c.email}` : ""}
             </option>
           ))}
-        </select>
+        </NativeSelect>
       )}
-      {candidateId ? <AgentPanel key={candidateId} candidateId={candidateId} applicationsHref="/applications" /> : !loading && <p className="text-sm text-slate-500">Pick a candidate to run the agent for.</p>}
-    </div>
+      {candidateId ? <AgentPanel key={candidateId} candidateId={candidateId} applicationsHref="/applications" /> : !loading && <EmptyState icon={UserSearch} title="Pick a candidate to run the agent for" />}
+    </Page>
   );
 }

@@ -154,7 +154,7 @@ export function UsersTab(props: {
 
       {result?.error && result.key === key && <ErrorLine text={result.error} />}
 
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+      <div className="relative overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="w-full min-w-225 text-sm">
           <thead>
             <tr className="border-b border-slate-200 bg-slate-50 text-left text-xs font-medium text-slate-500">

@@ -41,20 +41,47 @@ export function visible(el: Element | null | undefined): boolean {
   return st.visibility !== "hidden" && st.display !== "none" && st.opacity !== "0";
 }
 
-export async function waitFor<T>(find: () => T | null | undefined | false, ms: number, every = 300): Promise<T | null> {
+export async function waitFor<T>(find: () => T | null | undefined | false | Promise<T | null | undefined | false>, ms: number, every = 300): Promise<T | null> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
-    const found = find();
+    const found = await find();
     if (found) return found;
     await sleep(every);
   }
   return null;
 }
 
+/** A pop-up that is not marked as one: a layer fixed over the middle of the page, with a form in it. */
+function fixedForms(): HTMLElement[] {
+  const out = new Set<HTMLElement>();
+  const inputs = deepAll<HTMLElement>("input, select, textarea").filter((el) => !/^(hidden|checkbox|radio|submit|button)$/.test((el as HTMLInputElement).type));
+  for (const el of inputs) {
+    if (!visible(el)) continue;
+    let layer: HTMLElement | null = null;
+    for (let up: HTMLElement | null = el; up && up !== document.body; up = up.parentElement) if (getComputedStyle(up).position === "fixed") layer = up;
+    if (!layer || out.has(layer) || layer.matches("header, nav, [data-cus-agent]") || !visible(layer)) continue;
+    const r = layer.getBoundingClientRect();
+    const [x, y] = [innerWidth / 2, innerHeight / 2];
+    const covers = r.left < x && r.right > x && r.top < y && r.bottom > y;
+    // An app that lives entirely in one fixed box is a page, not a pop-up.
+    const [dx, dy] = [r.width / 5, r.height / 5];
+    const behind = () =>
+      deepAll<HTMLElement>("h1, h2, h3, h4, p, button, img").some((o) => {
+        if (layer.contains(o) || o.contains(layer) || o.closest("[data-cus-agent]") || !visible(o)) return false;
+        const q = o.getBoundingClientRect();
+        return q.right > r.left + dx && q.left < r.right - dx && q.bottom > r.top + dy && q.top < r.bottom - dy;
+      });
+    if (covers && inputs.filter((i) => layer.contains(i) && visible(i)).length >= 2 && behind()) out.add(layer);
+  }
+  return [...out];
+}
+
 /** The pop-up window in front of the page (an application form is often one), when there is one that is not a cookie notice. */
 export function activeDialog(): HTMLElement | null {
   const all = deepAll<HTMLElement>('[role="dialog"], dialog[open], [aria-modal="true"], .artdeco-modal, [class*="modal" i][class*="open" i]').filter(visible);
-  const real = all.filter((d) => !/cookie|consent|privacy preferences|gdpr/i.test(clean(d.innerText).slice(0, 300)) || deepAll("input, select, textarea", d).filter(visible).length > 1);
+  const isReal = (d: HTMLElement) => !/cookie|consent|privacy preferences|gdpr/i.test(clean(d.innerText).slice(0, 300)) || deepAll("input, select, textarea", d).filter(visible).length > 1;
+  const marked = all.filter(isReal);
+  const real = marked.length ? marked : fixedForms().filter(isReal);
   return real.sort((a, b) => b.getBoundingClientRect().width * b.getBoundingClientRect().height - a.getBoundingClientRect().width * a.getBoundingClientRect().height)[0] ?? null;
 }
 
@@ -189,6 +216,15 @@ export function errorNear(el: HTMLElement): string {
     }
     for (const e of box.querySelectorAll<HTMLElement>(ERROR)) if (textOf(e)) return textOf(e);
   }
+  // A plain red "... is required" right after the field, on a site that gives it no telling name.
+  for (let at: HTMLElement | null = el, up = 0; at?.parentElement && up < 3; at = at.parentElement, up++) {
+    for (let next = at.nextElementSibling as HTMLElement | null; next && !next.matches(FIELD_SELECTOR) && !next.querySelector(FIELD_SELECTOR); next = next.nextElementSibling as HTMLElement | null) {
+      const t = clean(next.innerText);
+      const [r, g, b] = (getComputedStyle(next).color.match(/\d+/g) ?? []).map(Number);
+      if (visible(next) && t.length < 120 && !/\b(fields|marked)\b|\*/i.test(t) && /\b(is|are) required\b|^please (enter|select|provide|fill)|\binvalid\b|\bnot valid\b/i.test(t) && r > 150 && g < 110 && b < 110) return t;
+    }
+    if ([...at.parentElement.querySelectorAll(FIELD_SELECTOR)].some(isOther)) break;
+  }
   return invalid ? "invalid" : "";
 }
 
@@ -219,8 +255,11 @@ export function snapshotPage(): { url: string; title: string; text: string; elem
   for (const old of document.querySelectorAll("[data-cus-i]")) old.removeAttribute("data-cus-i");
   const elements: SnapEl[] = [];
   let n = 0;
-  for (const el of deepAll<HTMLElement>(INTERACTIVE, root)) {
-    if (elements.length >= 140) break;
+  // On a very long page the menus must not push the page's own Apply button out of the list.
+  const all = deepAll<HTMLElement>(INTERACTIVE, root);
+  const first = all.length > 200 ? new Set(all.filter((el) => /\bapply\b|submit|continue|interested/i.test(clean(el.innerText).slice(0, 80))).slice(0, 40)) : null;
+  for (const el of first ? [...first, ...all.filter((x) => !first.has(x))] : all) {
+    if (elements.length >= 200) break;
     const isFile = el instanceof HTMLInputElement && el.type === "file";
     if (!isFile && !visible(el)) continue;
     if (el instanceof HTMLInputElement && el.type === "hidden") continue;

@@ -30,10 +30,10 @@ export function CandidateApplyPanel({ candidateId }: { candidateId: string }) {
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between gap-3">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <CardTitle>Job search &amp; applying</CardTitle>
         <Button asChild variant="secondary" size="sm">
-          <Link href={`/apply-queue?candidateId=${candidateId}`}>Open this candidate&apos;s apply queue →</Link>
+          <Link href={`/apply-queue?candidateId=${candidateId}`}>Open apply queue</Link>
         </Button>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">

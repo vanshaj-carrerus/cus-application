@@ -360,11 +360,15 @@ export async function recordResult(candidateId: string, userId: string, portal: 
 }
 
 /** The text of the same resume loadCandidateResume attaches (the chosen base resume, else the newest), for comparing it with a job. */
+/**
+ * The resume as the candidate wrote it. Facts for forms, fit checks and emails come from this text only: a tailored version is written
+ * for one job and may leave things out or reword them, so it is used only when no original text was ever saved.
+ */
 export async function loadResumeText(candidateId: string): Promise<string> {
   const profile = await AutoApplyProfile.findOne({ candidateId }).select("baseResumeId");
   const chosen = profile?.baseResumeId ? await Resume.findById(profile.baseResumeId).select("extractedText tailoredContent") : null;
   const newest = chosen ?? (await Resume.findOne({ candidateId }).sort({ isTailored: 1, createdAt: -1 }).select("extractedText tailoredContent"));
-  const text = newest?.tailoredContent || newest?.extractedText;
+  const text = newest?.extractedText || newest?.tailoredContent;
   if (text) return text;
   return (await Candidate.findById(candidateId).select("resumeText"))?.resumeText ?? "";
 }

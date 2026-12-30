@@ -12,7 +12,7 @@ export function DropdownMenuContent({ className, sideOffset = 4, ...props }: Rea
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
         sideOffset={sideOffset}
-        className={cn("z-50 min-w-[13rem] overflow-hidden rounded-lg border border-slate-200 bg-white p-1 text-sm shadow-lg", className)}
+        className={cn("z-50 min-w-[13rem] overflow-hidden rounded-lg border border-slate-200 bg-white p-1 text-sm shadow-lg data-[state=closed]:animate-pop-out data-[state=open]:animate-pop", className)}
         {...props}
       />
     </DropdownMenuPrimitive.Portal>
